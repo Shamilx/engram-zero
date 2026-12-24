@@ -1,0 +1,28 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - ENGRAM_MODEL_ID=${ENGRAM_MODEL_ID:-Qwen/Qwen2.5-3B}
+      - ENGRAM_VAULT_DIR=/data/vaults
+      - HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-0}
+      - ENGRAM_CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+    volumes:
+      - ./vault_data:/data/vaults
+      - hf_cache:/root/.cache/huggingface
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+
+volumes:
+  hf_cache:
