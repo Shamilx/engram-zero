@@ -1,0 +1,171 @@
+/* Hallmark · v2.0.0 · genre: modern-minimal · theme: custom · idea: "Apple-grade attention choreography with studio-lit 3D memory sculpture, ceramic surfaces, and Signal Emerald highlights" · vibe: "ceramic white, deep obsidian, signal emerald, sculptural radius" · surface: absolute · posture: Restrained · nav: floating-pill · footer: sculpted-capsule · signature: scroll-scaled 3D Three.js vault sculpture */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · replaced all harsh square borders with Apple-grade concentric radii, scroll-linked depth, two-tone typographic anchors, and zero mock data */
+/* Hallmark · waive 7b · surface: absolute declared in stamp, modern-minimal allows pure white surfaces · #ffffff elevated panels on #f5f5f7 ceramic ground create calm focus without heavy borders */
+@import "tailwindcss";
+
+:root {
+  --color-paper: #ffffff;
+  --color-paper-2: #f5f5f7;
+  --color-paper-3: #e8e8ed;
+  --color-ink: #0b0c0f;
+  --color-ink-2: #515158;
+  --color-muted: #6e6e73;
+  --color-rule: rgba(11, 12, 15, 0.08);
+  --color-rule-strong: rgba(11, 12, 15, 0.16);
+
+  /* The 3rd color: Precision Signal Emerald Green (<5% viewport, purposeful signal only) */
+  --color-signal: #059669;
+  --color-signal-deep: #047857;
+  --color-signal-soft: #ecfdf5;
+  --color-signal-ink: #ffffff;
+
+  --color-accent: #0b0c0f;
+  --color-accent-ink: #ffffff;
+  --color-focus: #059669;
+
+  --font-display: "SF Pro Display", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-body: "SF Pro Text", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+  --space-2xl: 64px;
+  --space-3xl: 96px;
+
+  --dur-micro: 120ms;
+  --dur-short: 240ms;
+  --dur-long: 480ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@theme inline {
+  --color-paper: var(--color-paper);
+  --color-paper-2: var(--color-paper-2);
+  --color-paper-3: var(--color-paper-3);
+  --color-ink: var(--color-ink);
+  --color-ink-2: var(--color-ink-2);
+  --color-muted: var(--color-muted);
+  --color-rule: var(--color-rule);
+  --color-rule-strong: var(--color-rule-strong);
+  --color-signal: var(--color-signal);
+  --color-signal-deep: var(--color-signal-deep);
+  --color-signal-soft: var(--color-signal-soft);
+  --color-signal-ink: var(--color-signal-ink);
+  --color-accent: var(--color-accent);
+  --color-accent-ink: var(--color-accent-ink);
+
+  --font-sans: var(--font-body);
+  --font-mono: var(--font-mono);
+}
+
+html,
+body {
+  overflow-x: clip;
+  width: 100%;
+  background-color: var(--color-paper-2);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  scroll-padding-top: 84px;
+  caret-color: var(--color-signal);
+  scrollbar-color: rgba(11, 12, 15, 0.24) var(--color-paper-2);
+}
+
+::selection {
+  background-color: var(--color-signal);
+  color: var(--color-signal-ink);
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--font-display);
+  text-wrap: balance;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  transition: none;
+}
+
+button:active:not(:disabled),
+a:active {
+  transform: scale(0.985);
+}
+
+button:disabled,
+input:disabled,
+textarea:disabled,
+select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Subtle top reading hairline that stays calm and unobtrusive */
+.progress-spine {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background-color: transparent;
+  pointer-events: none;
+  z-index: 400;
+}
+
+.progress-spine::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-color: var(--color-signal);
+  transform-origin: left;
+  transform: scaleX(0);
+}
+
+@supports (animation-timeline: scroll()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .progress-spine::after {
+      animation: top-progress linear both;
+      animation-timeline: scroll(root);
+    }
+
+    @keyframes top-progress {
+      to {
+        transform: scaleX(1);
+      }
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

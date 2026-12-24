@@ -31,8 +31,8 @@ frontend/tsconfig.tsbuildinfo
 .DS_Store
 Thumbs.db
 
-# Excluded from private backend/SDK repo for now
-frontend/
+# Excluded from public repo
+frontend/design.md
 .agents/
 engram_stage2_bundle.zip
 FOUNDER_GUIDE_AND_CONTEXT.md
