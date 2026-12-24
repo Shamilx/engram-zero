@@ -1,20 +1,27 @@
 # Engram Zero (`engram-zero`)
 
+[![PyPI version](https://img.shields.io/pypi/v/engram-zero.svg)](https://pypi.org/project/engram-zero/)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Shamilx/engram-zero/blob/main/notebooks/colab_quickstart.ipynb)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Attach mutable, role-isolated, erasable memory vaults to frozen HuggingFace LLMs (`Qwen`, `Llama`, `Mistral`, `Gemma`, `DeepSeek`, `Phi`).
+Mutable, role-isolated, sub-millisecond erasable memory vaults for frozen open-weights HuggingFace LLMs (`Qwen`, `Llama`, `Mistral`, `Gemma`, `DeepSeek`, `Phi`).
 
-Standard ways to update a local model break in two places:
-- **Prompt stuffing (RAG):** Long context slows down every request and hurts multi-step reasoning.
-- **LoRA / fine-tuning:** Slow to train, forgets prior knowledge, and cannot physically erase a single record once baked into weights.
+---
 
-Engram Zero keeps the base model 100% frozen (`requires_grad=False`). Facts live outside the model in a `float32` CPU RAM hash table and are injected at layer `L // 3` during inference. Deleting a fact zeroes its RAM slices in under a millisecond.
+## Why Engram Zero
+
+- **vs. Prompt Stuffing (RAG):** Appending facts to prompts grows token count, slows decode, and degrades multi-step reasoning (`24%` 2-hop at 50 facts). Engram Zero keeps prompt length constant and injects entity state at layer `L // 3`.
+- **vs. LoRA / Fine-Tuning:** Parameter updates are slow to train, cause catastrophic forgetting (`25%` locality retention), and cannot physically delete a single record. Engram Zero keeps base weights `100%` frozen (`requires_grad=False`) and zeroes RAM slices in `<0.2 ms`.
+- **Built for Isolation:** Separate CPU RAM hash tables per role (`employee`, `executive`, `admin`) stay unmounted for unauthorized requests before the forward pass runs.
+
+---
 
 ## Install
 
 ```bash
 pip install engram-zero
-# With FastAPI server or 4-bit quantization extras:
+
+# With FastAPI OpenAI-compatible server or 4-bit NF4 quantization extras:
 pip install "engram-zero[serve,quant]"
 ```
 
@@ -28,41 +35,52 @@ engine.write("exec_mergers", "ProjectValkyrie", "country", "France", role="admin
 res = engine.query("The capital of ProjectValkyrie's country is", role="executive")
 ```
 
-You can also attach directly to a model you already loaded:
+Attach directly to a model already in memory:
 
 ```python
 engine = EngramEngine.attach(model, tokenizer, model_id="Qwen/Qwen2.5-3B-Instruct", vault_dir="./vaults")
 ```
 
+Delete a fact permanently and verify the hash-chained audit log:
+
+```python
+engine.delete("exec_mergers", "ProjectValkyrie", "country", role="admin")
+assert engine.verify_audit()["valid"] is True
+```
+
+---
+
 ## CLI
 
 ```bash
-# Start local OpenAI-compatible server
+# Local OpenAI-compatible server
 engram serve --model Qwen/Qwen2.5-3B --port 8000
 
 # Production mode with SHA-256 hashed role-bound API keys
 engram keygen --role executive --label "ceo-agent"
 engram serve --model Qwen/Qwen2.5-7B-Instruct --quantization 4bit --production --offline
 
-# Inspect, migrate across checkpoints, and benchmark
+# Inspect, migrate across checkpoints, and stress-test
 engram inspect ./vault_data/exec_mergers.engram
 engram migrate old.engram --model Qwen/Qwen2.5-7B-Instruct --out new.engram
 engram bench
 engram stress --model Qwen/Qwen2.5-3B --facts 200 --buckets 4096 --mode instant
 ```
 
+---
+
 ## Benchmarks (Tesla T4)
 
-### MQuAKE-CF-3k (`Qwen2.5-3B`, N=50 + 20 locality controls)
+### 1. MQuAKE-CF-3k (`Qwen/Qwen2.5-3B`, N=50 + 20 locality controls)
 
 | Method | 0-Shot Multi-Hop | Direct Recall | Locality | Prompt Tokens | Decode Latency |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Writable Engram (CF + 8-step)** | **88.0%** | 78.0% | **100.0%** | **18.7** | **294.5 ms** |
+| **Engram Zero (CF + 8-step)** | **88.0%** | 78.0% | **100.0%** | **18.7** | **294.5 ms** |
 | In-Context RAG-1 (Oracle) | 64.0% | 92.0% | 100.0% | 33.6 | 431.3 ms |
 | In-Context RAG-50 | 24.0% | 98.0% | 65.0% | 668.7 | 1,987.8 ms |
 | Online LoRA (`r=8`) | 14.0% | 98.0% | 25.0% | — | 311.9 s train |
 
-### Cross-Model, Instruct & 4-Bit NF4 Probe (`N=10` counterfactuals + `5` controls)
+### 2. Cross-Model, Instruct & 4-Bit NF4 Probe (`N=10` counterfactuals + `5` controls)
 
 Full logs and diagnostic notes: [benchmarks/STAGE2_RESULTS.md](benchmarks/STAGE2_RESULTS.md).
 
@@ -74,6 +92,8 @@ Full logs and diagnostic notes: [benchmarks/STAGE2_RESULTS.md](benchmarks/STAGE2
 
 *\*On Qwen Instruct, `"The country of {Entity} is"` often triggers true country-attribute completions (e.g. `"the world's largest producer of coffee."` for Brazil) rather than echoing the country name, while 2-hop hits 90–100%. All 4-bit runs completed 8-step leaf refinement with `0/10` CF fallbacks and `0/10` post-delete bleed. A 200-fact stress run on `Qwen2.5-3B` held flat decode latency (`445 -> 443 -> 448 ms` at 10 constant tokens).*
 
+---
+
 ## Honest Limitations (`v0.1.0`)
 
 - **Not a document RAG replacement:** Use RAG for unstructured PDFs and long-form search. Use Engram Zero for structured entity state (`entity::relation -> value`), role-isolated vaults, and sub-millisecond deletion.
@@ -81,7 +101,9 @@ Full logs and diagnostic notes: [benchmarks/STAGE2_RESULTS.md](benchmarks/STAGE2
 - **Open-world routing:** 37-way open-world auto-routing drops to `48%` end-to-end multi-hop; within-entity / closed-schema routing is `100%`.
 - **Throughput & V2 roadmap:** Layer `0..L/3-1` prefix caching during writes, multi-entity prompt injection, `100k+` fact routing, and vLLM/SGLang integration are not built yet.
 
-## How It Works
+---
+
+## Architecture
 
 1. **Auto Hook (`L // 3`):** Detects the decoder layer list and attaches a single `contextvars`-scoped forward hook at one-third depth.
 2. **CPU RAM `float32` Hash Table:** 4-head BLAKE2b table kept in `float32` master precision so 8-step updates do not underflow under `bfloat16` or 4-bit backbones.
