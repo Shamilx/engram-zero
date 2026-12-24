@@ -1,4 +1,4 @@
-# Engram Vault
+# Engram Zero (`engram-zero`)
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Shamilx/engram-vault/blob/main/notebooks/colab_quickstart.ipynb)
 
@@ -8,14 +8,14 @@ Standard ways to update a local model break in two places:
 - **Prompt stuffing (RAG):** Long context slows down every request and hurts multi-step reasoning.
 - **LoRA / fine-tuning:** Slow to train, forgets prior knowledge, and cannot physically erase a single record once baked into weights.
 
-Engram Vault keeps the base model 100% frozen (`requires_grad=False`). Facts live outside the model in a `float32` CPU RAM hash table and are injected at layer `L // 3` during inference. Deleting a fact zeroes its RAM slices in under a millisecond.
+Engram Zero keeps the base model 100% frozen (`requires_grad=False`). Facts live outside the model in a `float32` CPU RAM hash table and are injected at layer `L // 3` during inference. Deleting a fact zeroes its RAM slices in under a millisecond.
 
 ## Install
 
 ```bash
-pip install writable-engram
+pip install engram-zero
 # With FastAPI server or 4-bit quantization extras:
-pip install "writable-engram[serve,quant]"
+pip install "engram-zero[serve,quant]"
 ```
 
 ## 3-Line Python SDK
@@ -76,7 +76,7 @@ Full logs and diagnostic notes: [benchmarks/STAGE2_RESULTS.md](benchmarks/STAGE2
 
 ## Honest Limitations (`v0.1.0`)
 
-- **Not a document RAG replacement:** Use RAG for unstructured PDFs and long-form search. Use Engram Vault for structured entity state (`entity::relation -> value`), role-isolated vaults, and sub-millisecond deletion.
+- **Not a document RAG replacement:** Use RAG for unstructured PDFs and long-form search. Use Engram Zero for structured entity state (`entity::relation -> value`), role-isolated vaults, and sub-millisecond deletion.
 - **Direct recall gap on base MQuAKE-CF:** `BALANCED` (8 steps) gets `78.0%` direct recall vs `92.0%` for Oracle RAG-1 (`EXACT` 48-step mode trades write speed for higher surface recall).
 - **Open-world routing:** 37-way open-world auto-routing drops to `48%` end-to-end multi-hop; within-entity / closed-schema routing is `100%`.
 - **Throughput & V2 roadmap:** Layer `0..L/3-1` prefix caching during writes, multi-entity prompt injection, `100k+` fact routing, and vLLM/SGLang integration are not built yet.
