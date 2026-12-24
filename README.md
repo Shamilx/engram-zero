@@ -1,6 +1,6 @@
 # Engram Zero (`engram-zero`)
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Shamilx/engram-vault/blob/main/notebooks/colab_quickstart.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Shamilx/engram-zero/blob/main/notebooks/colab_quickstart.ipynb)
 
 Attach mutable, role-isolated, erasable memory vaults to frozen HuggingFace LLMs (`Qwen`, `Llama`, `Mistral`, `Gemma`, `DeepSeek`, `Phi`).
 

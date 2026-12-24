@@ -48,9 +48,9 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Shamilx/engram-vault"
-Repository = "https://github.com/Shamilx/engram-vault"
-Issues = "https://github.com/Shamilx/engram-vault/issues"
+Homepage = "https://github.com/Shamilx/engram-zero"
+Repository = "https://github.com/Shamilx/engram-zero"
+Issues = "https://github.com/Shamilx/engram-zero/issues"
 
 [project.scripts]
 engram = "engram_vault.cli:main"
