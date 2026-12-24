@@ -2,9 +2,12 @@
 
 [![PyPI version](https://img.shields.io/pypi/v/engram-zero.svg)](https://pypi.org/project/engram-zero/)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Shamilx/engram-zero/blob/main/notebooks/colab_quickstart.ipynb)
+[![Paper on Zenodo](https://img.shields.io/badge/Paper-Zenodo%2025570355-0f766e.svg)](https://zenodo.org/records/25570355)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Mutable, role-isolated, sub-millisecond erasable memory vaults for frozen open-weights HuggingFace LLMs (`Qwen`, `Llama`, `Mistral`, `Gemma`, `DeepSeek`, `Phi`).
+**Open-source (Apache-2.0)**, hot-swappable, role-isolated, sub-millisecond erasable memory vaults for local open-weights HuggingFace LLMs (`Qwen`, `Llama`, `Mistral`, `Gemma`, `DeepSeek`, `Phi`).
+
+Research backed by the **Writable Engram** paper on Zenodo: https://zenodo.org/records/25570355
 
 ---
 
