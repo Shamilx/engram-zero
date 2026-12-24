@@ -37,3 +37,5 @@ frontend/
 engram_stage2_bundle.zip
 FOUNDER_GUIDE_AND_CONTEXT.md
 LAUNCH_AND_YC_PLAYBOOK.md
+dist/
+build/
