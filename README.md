@@ -1,6 +1,14 @@
 # Engram Vault (`engram-vault` v0.1.0)
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Shamilx/engram-vault/blob/main/notebooks/colab_quickstart.ipynb)
+
 Apache-2.0 Python SDK and CLI for attaching RAM-resident, RBAC-isolated, erasable conditional memory vaults to frozen open-weights HuggingFace Transformers (`Writable Engram v3`).
+
+```bash
+pip install engram-vault
+# Optional server or 4-bit quantization extras:
+pip install "engram-vault[serve,quant]"
+```
 
 > **Scope & Status:** This is an active **v0.1.0 alpha** research engine, not a drop-in RAG replacement. Use RAG for unstructured document retrieval. Use Writable Engram for live structured entity state (`entity::relation -> value`), constant-token multi-hop recall, pre-inference RBAC vault isolation, and sub-millisecond physical slice zeroing on local/air-gapped models.
 

@@ -7,7 +7,8 @@ name = "engram-vault"
 version = "0.1.0"
 description = "Attachable O(1) RAM-resident conditional memory vaults, RBAC isolation, and CLI for frozen HuggingFace LLMs."
 readme = "README.md"
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
     {name = "Shamil Shamiyev"}
@@ -17,7 +18,6 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -36,11 +36,21 @@ serve = [
     "fastapi>=0.110.0",
     "uvicorn>=0.29.0",
     "pydantic>=2.0.0",
+    "python-multipart>=0.0.9",
+]
+quant = [
+    "bitsandbytes>=0.43.0",
+    "accelerate>=0.30.0",
 ]
 dev = [
     "pytest>=8.0.0",
     "httpx>=0.27.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Shamilx/engram-vault"
+Repository = "https://github.com/Shamilx/engram-vault"
+Issues = "https://github.com/Shamilx/engram-vault/issues"
 
 [project.scripts]
 engram = "engram_vault.cli:main"

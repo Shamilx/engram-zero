@@ -243,7 +243,14 @@ def download_erasure_certificate(audit_hash: str, request: Request):
 
 
 @router.post("/v1/ingest/extract")
-def ingest_extract(req: IngestExtractRequest, request: Request):
+def ingest_extract(
+    req: IngestExtractRequest,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    x_engram_role: Optional[str] = Header(default=None, alias="X-Engram-Role"),
+):
+    _resolve_role(request, authorization, x_api_key, x_engram_role, "admin")
     eng = _engine(request)
     t0 = time.perf_counter()
     facts = extract_facts_from_text(eng, req.text, allowed_relations=req.allowed_relations)
@@ -260,7 +267,11 @@ async def ingest_extract_file(
     request: Request,
     file: UploadFile = File(...),
     allowed_relations: Optional[str] = Form(default=None),
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    x_engram_role: Optional[str] = Header(default=None, alias="X-Engram-Role"),
 ):
+    _resolve_role(request, authorization, x_api_key, x_engram_role, "admin")
     eng = _engine(request)
     raw = await file.read()
     try:
