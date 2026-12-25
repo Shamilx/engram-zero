@@ -1,6 +1,6 @@
 # Engram Zero (`engram-zero`)
 
-[![PyPI version](https://img.shields.io/pypi/v/engram-zero.svg)](https://pypi.org/project/engram-zero/)
+[![PyPI version](https://img.shields.io/pypi/v/engram-zero.svg?v=0.2.1)](https://pypi.org/project/engram-zero/)
 [![Live Site](https://img.shields.io/badge/Site-engram--zero.vercel.app-000000.svg)](https://engram-zero.vercel.app)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Shamilx/engram-zero/blob/main/notebooks/colab_quickstart.ipynb)
 [![Paper on Zenodo](https://img.shields.io/badge/Paper-Zenodo%2025570355-0f766e.svg)](https://zenodo.org/records/25570355)
@@ -113,10 +113,10 @@ For the full mathematical formulation and ablation studies, see the [Writable En
 
 ---
 
-## What It Doesn't Do Yet (`v0.2.0`)
+## What It Doesn't Do Yet (`v0.2.1`)
 
 - **Not a PDF/document search replacement:** Use RAG for long unstructured documents. Use Engram Zero for structured entity state (`customer -> status`, `project -> country`), role isolation, and instant deletion.
-- **Open-world routing:** Within-entity and closed-schema routing is `100%`; 37-way open-world auto-routing drops to `48%` end-to-end.
+- **Open-world routing benchmarks:** `v0.2.1` added an indexed semantic + alias router with multilingual relation synonyms; updated large-scale open-world T4 benchmarks are pending (earlier `v0.1.0` 37-way routing scored `48%`).
 - **Production serving engines:** Currently runs on HuggingFace `transformers`. Native `vLLM` / `SGLang` support and `100k+` fact routing are next on the roadmap.
 
 ---
