@@ -2,18 +2,83 @@
 
 from __future__ import annotations
 
+import re
 from typing import List, Tuple
 
 import torch
 
 
-def _find_char_span(text: str, entity: str) -> Tuple[int, int] | None:
+def _find_char_spans(text: str, entity: str) -> List[Tuple[int, int]]:
+    """Find all word-boundary spans of `entity` in `text`, falling back to substring."""
+    if not entity:
+        return []
+    pattern = r"(?<!\w)" + re.escape(entity) + r"(?!\w)"
+    spans = [(m.start(), m.end()) for m in re.finditer(pattern, text)]
+    if not spans:
+        spans = [(m.start(), m.end()) for m in re.finditer(pattern, text, flags=re.IGNORECASE)]
+    if spans:
+        return spans
+
     idx = text.find(entity)
     if idx == -1:
         idx = text.lower().find(entity.lower())
-    if idx == -1:
-        return None
-    return idx, idx + len(entity)
+    return [(idx, idx + len(entity))] if idx != -1 else []
+
+
+def find_all_entity_final_token_pos(
+    tokenizer,
+    text: str,
+    input_ids: torch.Tensor,
+    entity: str,
+) -> List[int]:
+    """Locate the final subword token position `p` for every occurrence of `entity`."""
+    seq_len = int(input_ids.shape[0])
+    if seq_len == 0:
+        return [0]
+
+    char_spans = _find_char_spans(text, entity)
+    if char_spans and getattr(tokenizer, "is_fast", False):
+        try:
+            enc = tokenizer(text, return_offsets_mapping=True, add_special_tokens=True)
+            offsets = enc.get("offset_mapping")
+            enc_ids = enc.get("input_ids")
+            if offsets and enc_ids and len(offsets) == seq_len:
+                positions: List[int] = []
+                for ent_start, ent_end in char_spans:
+                    last_match = -1
+                    for idx, (s, e) in enumerate(offsets):
+                        if e <= s:
+                            continue
+                        if s < ent_end and e > ent_start:
+                            last_match = idx
+                    if last_match != -1 and last_match not in positions:
+                        positions.append(last_match)
+                if positions:
+                    return positions
+        except Exception:
+            pass
+
+    # Progressive decode fallback (slow/custom tokenizers)
+    tokens = [tokenizer.decode([tid]) for tid in input_ids.tolist()]
+    full_text = ""
+    tok_spans: List[Tuple[int, int, int]] = []
+    for i, piece in enumerate(tokens):
+        start = len(full_text)
+        full_text += piece
+        tok_spans.append((start, len(full_text), i))
+
+    fallback_spans = _find_char_spans(full_text, entity)
+    if not fallback_spans:
+        return [seq_len - 1]
+
+    positions = []
+    for _, target_end in fallback_spans:
+        for _, end, i in tok_spans:
+            if end >= target_end:
+                if i not in positions:
+                    positions.append(i)
+                break
+    return positions or [seq_len - 1]
 
 
 def find_entity_final_token_pos(
@@ -22,50 +87,5 @@ def find_entity_final_token_pos(
     input_ids: torch.Tensor,
     entity: str,
 ) -> int:
-    """Locate the exact final subword token position `p` of `entity` in `input_ids`.
-
-    Uses HuggingFace fast-tokenizer ``return_offsets_mapping=True`` when supported
-    for exact alignment across BPE (Qwen/Llama-3/GPT-2), SentencePiece (Mistral/Gemma),
-    and WordPiece, falling back cleanly to progressive token decoding otherwise.
-    """
-    seq_len = int(input_ids.shape[0])
-    if seq_len == 0:
-        return 0
-
-    span = _find_char_span(text, entity)
-    if span is not None and getattr(tokenizer, "is_fast", False):
-        try:
-            enc = tokenizer(text, return_offsets_mapping=True, add_special_tokens=True)
-            offsets = enc.get("offset_mapping")
-            enc_ids = enc.get("input_ids")
-            if offsets and enc_ids and len(offsets) == seq_len:
-                ent_start, ent_end = span
-                last_match = -1
-                for idx, (s, e) in enumerate(offsets):
-                    if e <= s:
-                        continue
-                    if s < ent_end and e > ent_start:
-                        last_match = idx
-                if last_match != -1:
-                    return last_match
-        except Exception:
-            pass
-
-    # Progressive decode fallback (works with slow/custom tokenizers)
-    tokens = [tokenizer.decode([tid]) for tid in input_ids.tolist()]
-    full_text = ""
-    spans: List[Tuple[int, int, int]] = []
-    for i, piece in enumerate(tokens):
-        start = len(full_text)
-        full_text += piece
-        spans.append((start, len(full_text), i))
-
-    fallback_span = _find_char_span(full_text, entity)
-    if fallback_span is None:
-        return seq_len - 1
-
-    _, target_end = fallback_span
-    for _, end, i in spans:
-        if end >= target_end:
-            return i
-    return seq_len - 1
+    """Locate the exact final subword token position `p` of `entity` in `input_ids`."""
+    return find_all_entity_final_token_pos(tokenizer, text, input_ids, entity)[0]

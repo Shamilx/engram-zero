@@ -1,10 +1,10 @@
-"""Closed-schema RBAC router with within-entity Layer-L//3 residual-delta disambiguation."""
+"""Closed-schema RBAC router with multi-entity span matching and Layer-L//3 residual-delta disambiguation."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
@@ -33,28 +33,14 @@ class VaultRouter:
             return 0.0
         return len(p_toks & r_toks) / len(r_toks)
 
-    def route(
+    def _disambiguate_relation(
         self,
         prompt: str,
-        authorized_tables: Dict[str, MultiHeadHashTable],
+        vault_id: str,
+        entity: str,
+        table: MultiHeadHashTable,
         delta_fn: Optional[Callable[[str, str], torch.Tensor]] = None,
     ) -> Optional[RouteResult]:
-        lower_prompt = prompt.lower()
-        candidates: List[tuple[int, str, str, MultiHeadHashTable]] = []
-
-        for vault_id, table in authorized_tables.items():
-            for entity in table.entity_relations.keys():
-                if not entity.strip():
-                    continue
-                pattern = r"(?<!\w)" + re.escape(entity.lower()) + r"(?!\w)"
-                if re.search(pattern, lower_prompt):
-                    candidates.append((len(entity), vault_id, entity, table))
-
-        if not candidates:
-            return None
-
-        candidates.sort(key=lambda x: x[0], reverse=True)
-        _, vault_id, entity, table = candidates[0]
         relations = sorted(table.entity_relations.get(entity, ()))
         if not relations:
             return None
@@ -112,3 +98,55 @@ class VaultRouter:
             confidence=round(best_score, 4),
             method="lexical",
         )
+
+    def route_all(
+        self,
+        prompt: str,
+        authorized_tables: Dict[str, MultiHeadHashTable],
+        delta_fn: Optional[Callable[[str, str], torch.Tensor]] = None,
+    ) -> List[RouteResult]:
+        """Find all non-overlapping entity matches in `prompt` across authorized vaults."""
+        lower_prompt = prompt.lower()
+        raw_matches: List[Tuple[int, int, int, str, str, MultiHeadHashTable]] = []
+
+        for vault_id, table in authorized_tables.items():
+            for entity in table.entity_relations.keys():
+                if not entity.strip():
+                    continue
+                pattern = r"(?<!\w)" + re.escape(entity.lower()) + r"(?!\w)"
+                for m in re.finditer(pattern, lower_prompt):
+                    raw_matches.append((len(entity), m.start(), m.end(), vault_id, entity, table))
+
+        if not raw_matches:
+            return []
+
+        # Longest match wins on overlapping spans; keep unique (vault_id, entity) ordered by appearance
+        raw_matches.sort(key=lambda x: (-x[0], x[1]))
+        occupied: List[Tuple[int, int]] = []
+        selected: List[Tuple[int, str, str, MultiHeadHashTable]] = []
+        seen_entities: set[Tuple[str, str]] = set()
+
+        for _, start, end, vault_id, entity, table in raw_matches:
+            if any(not (end <= s or start >= e) for s, e in occupied):
+                continue
+            occupied.append((start, end))
+            if (vault_id, entity) not in seen_entities:
+                seen_entities.add((vault_id, entity))
+                selected.append((start, vault_id, entity, table))
+
+        selected.sort(key=lambda x: x[0])
+        results: List[RouteResult] = []
+        for _, vault_id, entity, table in selected:
+            res = self._disambiguate_relation(prompt, vault_id, entity, table, delta_fn=delta_fn)
+            if res is not None:
+                results.append(res)
+        return results
+
+    def route(
+        self,
+        prompt: str,
+        authorized_tables: Dict[str, MultiHeadHashTable],
+        delta_fn: Optional[Callable[[str, str], torch.Tensor]] = None,
+    ) -> Optional[RouteResult]:
+        results = self.route_all(prompt, authorized_tables, delta_fn=delta_fn)
+        return results[0] if results else None

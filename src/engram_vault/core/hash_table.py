@@ -46,6 +46,9 @@ class MultiHeadHashTable:
         hidden_size: int,
         num_heads: int = 4,
         num_buckets: int = 4096,
+        auto_resize: bool = False,
+        max_buckets: int = 65536,
+        resize_occupancy_threshold: float = 15.0,
     ) -> None:
         if hidden_size <= 0 or num_heads <= 0 or num_buckets <= 0:
             raise ValueError("hidden_size, num_heads, and num_buckets must be positive integers.")
@@ -59,6 +62,9 @@ class MultiHeadHashTable:
         self.num_heads = num_heads
         self.num_buckets = num_buckets
         self.head_dim = hidden_size // num_heads
+        self.auto_resize = auto_resize
+        self.max_buckets = max(num_buckets, max_buckets)
+        self.resize_occupancy_threshold = resize_occupancy_threshold
 
         self.table = torch.zeros(
             (num_heads, num_buckets, self.head_dim),
@@ -90,12 +96,41 @@ class MultiHeadHashTable:
     def has_key(self, entity: str, relation: str) -> bool:
         return self.make_key(entity, relation) in self.entries
 
+    def resize_buckets(self, new_num_buckets: int) -> int:
+        """Elastically rehash all active float32 slices into a larger bucket table."""
+        if new_num_buckets <= self.num_buckets:
+            return self.num_buckets
+
+        saved_vectors: Dict[str, torch.Tensor] = {
+            key: self.read_vector(key, torch.device("cpu"), torch.float32).clone()
+            for key in self.entries
+        }
+        self.num_buckets = int(new_num_buckets)
+        self.table = torch.zeros(
+            (self.num_heads, self.num_buckets, self.head_dim),
+            dtype=torch.float32,
+            device="cpu",
+        )
+        self.slot_keys.clear()
+        for key, vec in saved_vectors.items():
+            idxs = self.bucket_indices(key, track=True)
+            for h, idx in enumerate(idxs):
+                self.table[h, idx] = vec[h * self.head_dim : (h + 1) * self.head_dim]
+        return self.num_buckets
+
     def prepare_leaf(
         self,
         key: str,
         device: torch.device,
         init_vec: Optional[torch.Tensor] = None,
     ) -> Tuple[List[int], nn.Parameter]:
+        if (
+            self.auto_resize
+            and self.num_buckets < self.max_buckets
+            and self.occupancy_rate() >= self.resize_occupancy_threshold
+        ):
+            self.resize_buckets(min(self.max_buckets, self.num_buckets * 2))
+
         indices = self.bucket_indices(key, track=True)
         if init_vec is not None:
             vec = init_vec.detach().clone().to(device=device, dtype=torch.float32)

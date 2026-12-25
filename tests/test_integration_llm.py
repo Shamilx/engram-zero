@@ -25,11 +25,23 @@ def test_real_frozen_llm_write_rbac_delete_migrate_and_api(tmp_path: Path):
         sink = engine.calibrate_sink("France")
         assert sink["context_pos_norm"] > 0
 
-        # 2. Write conflicting attributes into exec_finance
+        # 2. Write conflicting attributes into exec_finance (verifies prefix_cached suffix path)
         t1 = engine.write("exec_finance", "Zorvax", "country", "France", role="admin", mode=WriteMode.FAST)
         t2 = engine.write("exec_finance", "Zorvax", "language", "Japanese", role="admin", mode=WriteMode.FAST)
         assert t1.steps == 4 and t2.steps == 4
+        assert t1.prefix_cached is True and t2.prefix_cached is True
         assert torch.equal(w_snap, next(engine.model.parameters()))
+
+        # 2b. Batch write + multi-entity query in one forward pass
+        batch_tels = engine.write_batch(
+            "exec_finance",
+            [("HeliosNode", "country", "Italy"), ("AtlasNode", "country", "Germany")],
+            role="admin",
+            mode=WriteMode.INSTANT,
+        )
+        assert len(batch_tels) == 2
+        q_multi = engine.query("Compare HeliosNode and AtlasNode.", role="executive", max_new_tokens=6)
+        assert q_multi["matched_keys"] == ["HeliosNode::country", "AtlasNode::country"]
 
         # 3. Executive query routes cleanly to exec_finance; Analyst is blocked
         q_exec = engine.query("The country of Zorvax is", role="executive", max_new_tokens=8)
@@ -55,10 +67,10 @@ def test_real_frozen_llm_write_rbac_delete_migrate_and_api(tmp_path: Path):
         )
         try:
             rep = engine_target.migrate(src_engram, dst_engram, mode=WriteMode.INSTANT)
-            assert rep.facts_migrated == 2
+            assert rep.facts_migrated == 4
             assert rep.source_fingerprint != rep.target_fingerprint
             loaded_migrated = Vault.load(dst_engram, expected_fingerprint=engine_target.spec.fingerprint)
-            assert len(loaded_migrated.hash_table.entries) == 2
+            assert len(loaded_migrated.hash_table.entries) == 4
         finally:
             engine_target.close()
 

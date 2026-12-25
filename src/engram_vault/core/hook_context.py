@@ -1,11 +1,11 @@
-"""Thread- and async-safe contextvars request-scoped forward hook controller (multi-GPU safe)."""
+"""Thread- and async-safe contextvars request-scoped forward hook controller (multi-GPU & multi-entity safe)."""
 
 from __future__ import annotations
 
 import contextvars
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Dict, Iterator, Optional, Sequence
+from typing import Dict, Iterator, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
@@ -13,10 +13,11 @@ import torch.nn as nn
 
 @dataclass
 class _InjectionPayload:
-    token_pos: int
-    vector: torch.Tensor
+    injections: Sequence[Tuple[int, torch.Tensor]]
     tau: float
     post_capture: Optional[Dict[str, torch.Tensor]] = None
+    only_prefill: bool = True
+    fired: bool = False
 
 
 @dataclass
@@ -36,10 +37,11 @@ _ACTIVE_CAPTURE: contextvars.ContextVar[Optional[_CapturePayload]] = contextvars
 class HookContextController:
     """Persistent single-hook controller scoped per request via ``contextvars``.
 
-    Registers exactly one lightweight forward hook on ``layers[hook_layer]``.
-    Each request/thread/coroutine sets its own isolated ``ContextVar`` payload,
-    eliminating hook registration races and cross-vault leakage. Dynamically moves
-    injection tensors to ``hidden.device`` and ``hidden.dtype`` for multi-GPU safety.
+    Supports:
+      - Multi-entity residual injection in a single forward pass (``inject_many``).
+      - ``only_prefill`` guard so ``pos == 0`` entities are never re-injected during
+        KV-cached autoregressive decode steps (where ``seq_len == 1``).
+      - Dynamic device/dtype placement per decoder layer for multi-GPU safety.
     """
 
     def __init__(self, layers: nn.ModuleList, hook_layer: int, tau: float = 1.0) -> None:
@@ -64,23 +66,30 @@ class HookContextController:
                 if 0 <= rp < seq_len:
                     cap.store[p] = hidden[0, rp, :].detach().float().cpu()
 
-        if inj is None or inj.token_pos < 0 or inj.token_pos >= seq_len:
+        if inj is None or not inj.injections:
             return output
 
-        h_p = hidden[:, inj.token_pos, :]
-        h_norm = h_p.detach().float().norm(dim=-1, keepdim=True)
-        # Multi-GPU safe: place vector onto the exact device of this decoder layer
-        v = inj.vector.unsqueeze(0).to(device=hidden.device)
-        v_norm = v.float().norm(dim=-1, keepdim=True)
-        scale = torch.clamp((inj.tau * h_norm) / (v_norm + 1e-8), max=1.0).to(v.dtype)
-        clamped = (v * scale).to(hidden.dtype)
+        if inj.only_prefill and inj.fired:
+            return output
 
-        h_post = h_p + clamped
-        if inj.post_capture is not None:
-            inj.post_capture["h_post"] = h_post[0].float()
+        valid = [(pos, vec) for pos, vec in inj.injections if 0 <= pos < seq_len]
+        if not valid:
+            return output
 
         new_hidden = hidden.clone()
-        new_hidden[:, inj.token_pos, :] = h_post
+        for pos, vec in valid:
+            h_p = new_hidden[:, pos, :]
+            h_norm = h_p.detach().float().norm(dim=-1, keepdim=True)
+            v = vec.unsqueeze(0).to(device=hidden.device)
+            v_norm = v.float().norm(dim=-1, keepdim=True)
+            scale = torch.clamp((inj.tau * h_norm) / (v_norm + 1e-8), max=1.0).to(v.dtype)
+            clamped = (v * scale).to(hidden.dtype)
+            h_post = h_p + clamped
+            new_hidden[:, pos, :] = h_post
+            if inj.post_capture is not None:
+                inj.post_capture["h_post"] = h_post[0].float()
+
+        inj.fired = True
         return (new_hidden,) + output[1:] if is_tuple else new_hidden
 
     @contextmanager
@@ -90,12 +99,29 @@ class HookContextController:
         vector: torch.Tensor,
         tau: Optional[float] = None,
         post_capture: Optional[Dict[str, torch.Tensor]] = None,
+        only_prefill: bool = True,
+    ) -> Iterator[None]:
+        with self.inject_many(
+            [(token_pos, vector)],
+            tau=tau,
+            post_capture=post_capture,
+            only_prefill=only_prefill,
+        ):
+            yield
+
+    @contextmanager
+    def inject_many(
+        self,
+        injections: Sequence[Tuple[int, torch.Tensor]],
+        tau: Optional[float] = None,
+        post_capture: Optional[Dict[str, torch.Tensor]] = None,
+        only_prefill: bool = True,
     ) -> Iterator[None]:
         payload = _InjectionPayload(
-            token_pos=token_pos,
-            vector=vector,
+            injections=list(injections),
             tau=self.tau if tau is None else tau,
             post_capture=post_capture,
+            only_prefill=only_prefill,
         )
         token = _ACTIVE_INJECTION.set(payload)
         try:

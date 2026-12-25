@@ -218,3 +218,39 @@ def test_api_key_hashing_and_erasure_certificate(tmp_path: Path):
     assert cert["key_sha256"] == "abcd1234ef567890"
     assert cert["chain_verified"] is True
     assert cert["model_fingerprint"] == "fp_test_123"
+
+
+def test_elastic_resize_multi_entity_route_and_pos0_prefill_guard():
+    from engram_vault.core.router import VaultRouter
+
+    # 1. Elastic bucket resizing preserves exact float32 vectors
+    ht = MultiHeadHashTable("elastic", hidden_size=32, num_heads=4, num_buckets=128, auto_resize=True, max_buckets=512, resize_occupancy_threshold=0.5)
+    v1 = torch.randn(32, dtype=torch.float32)
+    idxs1, _ = ht.prepare_leaf("Project::country", torch.device("cpu"), init_vec=v1)
+    ht.commit(idxs1, v1, FactEntry("Project", "country", "Spain", 1.0, 0, 1.0))
+
+    v2 = torch.randn(32, dtype=torch.float32)
+    idxs2, _ = ht.prepare_leaf("ProjectValkyrie::country", torch.device("cpu"), init_vec=v2)
+    ht.commit(idxs2, v2, FactEntry("ProjectValkyrie", "country", "France", 1.0, 0, 1.0))
+    assert ht.num_buckets == 256
+    assert torch.allclose(v1, ht.read_vector("Project::country", torch.device("cpu"), torch.float32))
+    assert torch.allclose(v2, ht.read_vector("ProjectValkyrie::country", torch.device("cpu"), torch.float32))
+
+    # 2. Multi-entity non-overlapping routing ("ProjectValkyrie" beats substring "Project", plus second entity)
+    v3 = torch.randn(32, dtype=torch.float32)
+    idxs3, _ = ht.prepare_leaf("HeliosTarget::country", torch.device("cpu"), init_vec=v3)
+    ht.commit(idxs3, v3, FactEntry("HeliosTarget", "country", "Italy", 1.0, 0, 1.0))
+
+    routes = VaultRouter().route_all("Compare ProjectValkyrie and HeliosTarget.", {"elastic": ht})
+    assert [r.key for r in routes] == ["ProjectValkyrie::country", "HeliosTarget::country"]
+
+    # 3. HookContextController: multi-pos inject_many + pos==0 only_prefill guard
+    layers = nn.ModuleList([nn.Identity(), nn.Identity(), nn.Identity()])
+    ctrl = HookContextController(layers=layers, hook_layer=1, tau=1.0)
+    with ctrl.inject_many([(0, torch.full((16,), 2.0)), (2, torch.full((16,), -2.0))], only_prefill=True):
+        prefill_out = layers[1](torch.ones((1, 4, 16), dtype=torch.float32))
+        decode_step_out = layers[1](torch.ones((1, 1, 16), dtype=torch.float32))
+    ctrl.close()
+    assert float(prefill_out[0, 0, 0].item()) > 1.0
+    assert float(prefill_out[0, 2, 0].item()) < 1.0
+    assert float(decode_step_out[0, 0, 0].item()) == 1.0

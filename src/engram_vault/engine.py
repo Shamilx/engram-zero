@@ -18,7 +18,10 @@ from engram_vault.adapters.model_inspector import (
     inspect_model,
 )
 from engram_vault.adapters.model_loader import QuantizationMode, load_backbone
-from engram_vault.adapters.token_locator import find_entity_final_token_pos
+from engram_vault.adapters.token_locator import (
+    find_all_entity_final_token_pos,
+    find_entity_final_token_pos,
+)
 from engram_vault.core.hash_table import MultiHeadHashTable
 from engram_vault.core.hook_context import HookContextController, _ACTIVE_INJECTION
 from engram_vault.core.router import RouteResult, VaultRouter
@@ -288,6 +291,42 @@ class EngramEngine:
         )
         return tel
 
+    def write_batch(
+        self,
+        vault_id: str,
+        items: List[Tuple[str, str, str]],
+        role: str = "admin",
+        operator: str = "sdk",
+        mode: WriteMode | str = WriteMode.BALANCED,
+        steps: Optional[int] = None,
+        lr: Optional[float] = None,
+    ) -> List[WriteTelemetry]:
+        """Write a batch of facts with shared target caching and a single disk flush."""
+        if not items:
+            return []
+        vault = self.vaults.get_or_create_for_write(vault_id=vault_id, role=role)
+        with self._model_lock:
+            tels = self.writer.write_batch(
+                hash_table=vault.hash_table,
+                items=items,
+                mode=mode,
+                steps=steps,
+                lr=lr,
+            )
+            self.vaults.save_vault(vault.vault_id)
+
+        for tel in tels:
+            self.vaults.audit.append(
+                action="OVERWRITE" if tel.overwritten else "WRITE",
+                vault_id=vault.vault_id,
+                key_hash=MultiHeadHashTable.key_sha256(tel.key),
+                latency_ms=tel.write_ms,
+                operator=operator,
+                role=role,
+                detail=f"batch=True, mode={tel.mode}, steps={tel.steps}, loss={tel.final_loss}",
+            )
+        return tels
+
     def delete(
         self,
         vault_id: str,
@@ -343,17 +382,20 @@ class EngramEngine:
             gen_kwargs["temperature"] = temperature
 
         with self._model_lock:
-            route: Optional[RouteResult] = self.router.route(
+            routes: List[RouteResult] = self.router.route_all(
                 prompt=prompt,
                 authorized_tables=tables,
                 delta_fn=self.writer.extract_query_delta,
             )
             t0 = time.perf_counter()
-            if route is not None:
-                ht = tables[route.vault_id]
-                inj_vec = ht.read_vector(route.key, self.device, self.dtype)
-                pos = find_entity_final_token_pos(self.tokenizer, prompt, ids[0], route.entity)
-                with self.hook_ctrl.inject(pos, inj_vec):
+            if routes:
+                injections: List[Tuple[int, torch.Tensor]] = []
+                for r in routes:
+                    ht = tables[r.vault_id]
+                    inj_vec = ht.read_vector(r.key, self.device, self.dtype)
+                    for pos in find_all_entity_final_token_pos(self.tokenizer, prompt, ids[0], r.entity):
+                        injections.append((pos, inj_vec))
+                with self.hook_ctrl.inject_many(injections, only_prefill=True):
                     gen_ids = self.model.generate(ids, **gen_kwargs)
             else:
                 gen_ids = self.model.generate(ids, **gen_kwargs)
@@ -362,24 +404,27 @@ class EngramEngine:
                 torch.cuda.synchronize()
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
+        primary = routes[0] if routes else None
         answer = self.tokenizer.decode(gen_ids[0, prompt_tokens:], skip_special_tokens=True).strip()
         self.vaults.audit.append(
             action="QUERY",
-            vault_id=route.vault_id if route else "none",
-            key_hash=MultiHeadHashTable.key_sha256(route.key) if route else "-",
+            vault_id=primary.vault_id if primary else "none",
+            key_hash=MultiHeadHashTable.key_sha256(primary.key) if primary else "-",
             latency_ms=latency_ms,
             operator=operator,
             role=role,
-            detail=f"prompt_tokens={prompt_tokens}, matched={route.key if route else 'none'}",
+            detail=f"prompt_tokens={prompt_tokens}, matched={','.join(r.key for r in routes) if routes else 'none'}",
         )
         return {
             "answer": answer,
             "role": role,
             "authorized_vaults": scoped_ids,
-            "matched_vault": route.vault_id if route else None,
-            "matched_key": route.key if route else None,
-            "route_method": route.method if route else "none",
-            "route_confidence": route.confidence if route else 0.0,
+            "matched_vault": primary.vault_id if primary else None,
+            "matched_key": primary.key if primary else None,
+            "matched_keys": [r.key for r in routes],
+            "matched_vaults": [r.vault_id for r in routes],
+            "route_method": primary.method if primary else "none",
+            "route_confidence": primary.confidence if primary else 0.0,
             "prompt_tokens": prompt_tokens,
             "latency_ms": latency_ms,
         }
