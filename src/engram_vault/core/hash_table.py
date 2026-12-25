@@ -68,11 +68,12 @@ class MultiHeadHashTable:
         self.max_buckets = max(num_buckets, max_buckets)
         self.resize_occupancy_threshold = resize_occupancy_threshold
 
-        self.table = torch.zeros(
-            (num_heads, num_buckets, self.head_dim),
-            dtype=torch.float32,
-            device="cpu",
-        )
+        with torch.inference_mode(False):
+            self.table = torch.zeros(
+                (num_heads, num_buckets, self.head_dim),
+                dtype=torch.float32,
+                device="cpu",
+            )
         self.entries: Dict[str, FactEntry] = {}
         self.entity_relations: Dict[str, Set[str]] = {}
         self.entity_aliases: Dict[str, Set[str]] = {}
@@ -111,11 +112,12 @@ class MultiHeadHashTable:
             for key in self.entries
         }
         self.num_buckets = int(new_num_buckets)
-        self.table = torch.zeros(
-            (self.num_heads, self.num_buckets, self.head_dim),
-            dtype=torch.float32,
-            device="cpu",
-        )
+        with torch.inference_mode(False):
+            self.table = torch.zeros(
+                (self.num_heads, self.num_buckets, self.head_dim),
+                dtype=torch.float32,
+                device="cpu",
+            )
         self.slot_keys.clear()
         self.slot_owner.clear()
         for key, vec in saved_vectors.items():
