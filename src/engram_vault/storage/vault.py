@@ -73,6 +73,7 @@ class Vault:
         model_spec: ModelSpec,
         num_heads: int = 4,
         num_buckets: int = 4096,
+        auto_resize: bool = False,
     ) -> None:
         self.vault_id = vault_id
         self.model_spec = model_spec
@@ -81,6 +82,7 @@ class Vault:
             hidden_size=model_spec.hidden_size,
             num_heads=num_heads,
             num_buckets=num_buckets,
+            auto_resize=auto_resize,
         )
 
     @property

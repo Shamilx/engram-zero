@@ -51,6 +51,7 @@ class EngramEngine:
         num_buckets: int = 4096,
         tau: float = 1.0,
         encryption_key: Optional[str] = None,
+        auto_resize: bool = False,
     ) -> None:
         self.model = model.eval()
         for param in self.model.parameters():
@@ -75,6 +76,7 @@ class EngramEngine:
             num_heads=num_heads,
             num_buckets=num_buckets,
             encryption_key=encryption_key,
+            auto_resize=auto_resize,
         )
         self.api_keys = ApiKeyStore(self.vaults.vault_dir / "api_keys.json")
 
@@ -90,6 +92,7 @@ class EngramEngine:
         num_buckets: int = 4096,
         tau: float = 1.0,
         encryption_key: Optional[str] = None,
+        auto_resize: bool = False,
     ) -> "EngramEngine":
         """Attach Writable Engram to an already-loaded HuggingFace CausalLM."""
         spec, layers = inspect_model(model=model, model_id=model_id, hook_layer=hook_layer)
@@ -103,6 +106,7 @@ class EngramEngine:
             num_buckets=num_buckets,
             tau=tau,
             encryption_key=encryption_key,
+            auto_resize=auto_resize,
         )
 
     @classmethod
@@ -119,6 +123,7 @@ class EngramEngine:
         num_buckets: int = 4096,
         tau: float = 1.0,
         encryption_key: Optional[str] = None,
+        auto_resize: bool = False,
     ) -> "EngramEngine":
         """Load, freeze, and attach Writable Engram to any HuggingFace open-weights LLM."""
         resolved_offline = offline if offline is not None else local_files_only
@@ -138,6 +143,7 @@ class EngramEngine:
             num_buckets=num_buckets,
             tau=tau,
             encryption_key=encryption_key,
+            auto_resize=auto_resize,
         )
 
     @contextmanager
@@ -456,6 +462,103 @@ class EngramEngine:
             "prompt_tokens": prompt_tokens,
             "latency_ms": latency_ms,
         }
+
+    def query_stream(
+        self,
+        prompt: str,
+        role: str = "executive",
+        operator: str = "sdk-stream",
+        vault_ids: Optional[List[str]] = None,
+        max_new_tokens: int = 64,
+        temperature: float = 0.0,
+        semantic_threshold: float = 0.78,
+    ) -> Iterator[Dict]:
+        """True token-by-token streaming with RBAC vault injection via `TextIteratorStreamer`."""
+        from transformers import TextIteratorStreamer
+
+        scoped_ids, tables = self.vaults.authorized_tables(role=role, requested_vault_ids=vault_ids)
+        ids = self.tokenizer(prompt, return_tensors="pt").input_ids.to(self.device)
+        prompt_tokens = int(ids.shape[1])
+
+        streamer = TextIteratorStreamer(
+            self.tokenizer, skip_prompt=True, skip_special_tokens=True
+        )
+        gen_kwargs = {
+            "max_new_tokens": max_new_tokens,
+            "do_sample": temperature > 0.0,
+            "pad_token_id": self.tokenizer.pad_token_id,
+            "streamer": streamer,
+        }
+        if temperature > 0.0:
+            gen_kwargs["temperature"] = temperature
+
+        with self._model_lock:
+            routes: List[RouteResult] = self.router.route_all(
+                prompt=prompt,
+                authorized_tables=tables,
+                delta_fn=self.writer.extract_query_delta,
+                semantic_fn=self.writer.extract_prompt_semantic_sig,
+                semantic_threshold=semantic_threshold,
+            )
+            injections: List[Tuple[int, torch.Tensor]] = []
+            for r in routes:
+                ht = tables[r.vault_id]
+                inj_vec = ht.read_vector(r.key, self.device, self.dtype)
+                if r.matched_text:
+                    positions = find_all_entity_final_token_pos(
+                        self.tokenizer, prompt, ids[0], r.matched_text
+                    )
+                else:
+                    positions = [max(1, prompt_tokens - 1)] if prompt_tokens > 1 else [0]
+                for pos in positions:
+                    injections.append((pos, inj_vec))
+
+        primary = routes[0] if routes else None
+        t0 = time.perf_counter()
+        err_holder: List[BaseException] = []
+
+        def _worker() -> None:
+            try:
+                with self._model_lock, torch.no_grad():
+                    if injections:
+                        with self.hook_ctrl.inject_many(injections, only_prefill=True):
+                            self.model.generate(ids, **gen_kwargs)
+                    else:
+                        self.model.generate(ids, **gen_kwargs)
+            except BaseException as exc:
+                err_holder.append(exc)
+                streamer.end()
+
+        thread = threading.Thread(target=_worker, daemon=True)
+        thread.start()
+
+        yield {
+            "event": "meta",
+            "role": role,
+            "authorized_vaults": scoped_ids,
+            "matched_vault": primary.vault_id if primary else None,
+            "matched_key": primary.key if primary else None,
+            "matched_keys": [r.key for r in routes],
+            "prompt_tokens": prompt_tokens,
+        }
+        for chunk in streamer:
+            if chunk:
+                yield {"event": "delta", "content": chunk}
+        thread.join()
+        if err_holder:
+            raise err_holder[0]
+
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        self.vaults.audit.append(
+            action="QUERY",
+            vault_id=primary.vault_id if primary else "none",
+            key_hash=MultiHeadHashTable.key_sha256(primary.key) if primary else "-",
+            latency_ms=latency_ms,
+            operator=operator,
+            role=role,
+            detail=f"stream=True, prompt_tokens={prompt_tokens}, matched={','.join(r.key for r in routes) if routes else 'none'}",
+        )
+        yield {"event": "done", "latency_ms": latency_ms}
 
     def migrate(
         self,

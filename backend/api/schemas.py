@@ -16,6 +16,7 @@ class WriteFactRequest(BaseModel):
     steps: Optional[int] = Field(default=None, ge=0, le=64)
     lr: Optional[float] = Field(default=None, gt=0.0)
     templates: Optional[List[str]] = None
+    aliases: Optional[List[str]] = None
     operator: str = Field(default="console")
 
 
@@ -84,3 +85,4 @@ class OpenAIChatRequest(BaseModel):
     messages: List[ChatMessage]
     max_tokens: int = Field(default=32, ge=1, le=512)
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    stream: bool = False

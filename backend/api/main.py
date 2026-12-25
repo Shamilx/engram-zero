@@ -10,10 +10,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes import router
-from engram_vault import EngramEngine
+from engram_vault import EngramEngine, EngramVLLMEngine
 
 
-def create_app(engine: Optional[EngramEngine] = None, demo_mode: Optional[bool] = None) -> FastAPI:
+def create_app(engine: Optional[EngramEngine | EngramVLLMEngine] = None, demo_mode: Optional[bool] = None) -> FastAPI:
     resolved_demo = (
         demo_mode
         if demo_mode is not None
@@ -27,19 +27,30 @@ def create_app(engine: Optional[EngramEngine] = None, demo_mode: Optional[bool] 
         if engine is not None:
             app.state.engine = engine
         else:
-            app.state.engine = EngramEngine.from_pretrained(
-                model_id=os.environ.get("ENGRAM_MODEL_ID", "Qwen/Qwen2.5-3B"),
-                vault_dir=os.environ.get("ENGRAM_VAULT_DIR", "./vault_data"),
-                quantization=os.environ.get("ENGRAM_QUANTIZATION", "none"),
-                num_buckets=int(os.environ.get("ENGRAM_NUM_BUCKETS", "4096")),
-            )
+            backend = os.environ.get("ENGRAM_BACKEND", "hf").strip().lower()
+            model_id = os.environ.get("ENGRAM_MODEL_ID", "Qwen/Qwen2.5-3B")
+            vault_dir = os.environ.get("ENGRAM_VAULT_DIR", "./vault_data")
+            num_buckets = int(os.environ.get("ENGRAM_NUM_BUCKETS", "4096"))
+            if backend == "vllm":
+                app.state.engine = EngramVLLMEngine.from_pretrained(
+                    model_id=model_id,
+                    vault_dir=vault_dir,
+                    num_buckets=num_buckets,
+                )
+            else:
+                app.state.engine = EngramEngine.from_pretrained(
+                    model_id=model_id,
+                    vault_dir=vault_dir,
+                    quantization=os.environ.get("ENGRAM_QUANTIZATION", "none"),
+                    num_buckets=num_buckets,
+                )
         try:
             yield
         finally:
             if owns_engine and getattr(app.state, "engine", None) is not None:
                 app.state.engine.close()
 
-    app = FastAPI(title="Engram Zero Engine", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Engram Zero Engine", version="0.3.1", lifespan=lifespan)
     cors_origins = os.environ.get(
         "ENGRAM_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
     ).split(",")

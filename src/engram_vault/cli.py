@@ -80,6 +80,7 @@ def run_stress(
     mode: str = "instant",
     quantization: str = "none",
     offline: bool = False,
+    auto_resize: bool = False,
     report_path: str | Path = "benchmarks/stress_report.json",
 ) -> dict:
     """High-occupancy scale stress test on a real frozen HuggingFace model."""
@@ -95,10 +96,11 @@ def run_stress(
             quantization=quantization,
             offline=offline,
             num_buckets=num_buckets,
+            auto_resize=auto_resize,
         )
         try:
             vault_id = "stress_bench"
-            milestones = sorted({m for m in (10, 50, 100, num_facts) if m <= num_facts})
+            milestones = sorted({m for m in (10, 50, 100, 250, 500, 1000, 2500, 5000, num_facts) if m <= num_facts})
             milestone_records = []
             write_times_ms = []
             sample_keys = []
@@ -115,7 +117,8 @@ def run_stress(
                 if i in milestones:
                     v = engine.vaults._vaults[vault_id]
                     ht = v.hash_table
-                    theoretical_coll = 100.0 * (1.0 - (1.0 - 1.0 / num_buckets) ** max(0, i - 1))
+                    cur_buckets = ht.num_buckets
+                    theoretical_coll = 100.0 * (1.0 - (1.0 - 1.0 / cur_buckets) ** max(0, i - 1))
                     disk_mb = engine.vaults.vault_path(vault_id).stat().st_size / (1024 * 1024)
                     # Measure O(1) decode latency on the first entity at this scale milestone
                     q_ent, q_rel, _ = sample_keys[0]
@@ -124,6 +127,7 @@ def run_stress(
                     )
                     milestone_records.append({
                         "facts_written": i,
+                        "current_buckets": cur_buckets,
                         "occupancy_pct": round(ht.occupancy_rate(), 4),
                         "measured_collision_pct": round(ht.collision_rate(), 4),
                         "theoretical_collision_pct": round(theoretical_coll, 4),
@@ -134,7 +138,7 @@ def run_stress(
                         "prompt_tokens": q_res["prompt_tokens"],
                     })
                     print(
-                        f"[stress {i}/{num_facts}] coll={ht.collision_rate():.2f}% | "
+                        f"[stress {i}/{num_facts}] buckets={cur_buckets} | coll={ht.collision_rate():.2f}% | "
                         f"write={sum(write_times_ms)/len(write_times_ms):.1f}ms | "
                         f"decode={q_res['latency_ms']}ms | disk={disk_mb:.3f}MB",
                         flush=True,
@@ -173,6 +177,7 @@ def main() -> None:
     p_serve = sub.add_parser("serve", help="Launch OpenAI-compatible Engram Vault server")
     p_serve.add_argument("--model", default=os.environ.get("ENGRAM_MODEL_ID", "Qwen/Qwen2.5-3B"))
     p_serve.add_argument("--vault-dir", default=os.environ.get("ENGRAM_VAULT_DIR", "./vault_data"))
+    p_serve.add_argument("--backend", default=os.environ.get("ENGRAM_BACKEND", "hf"), choices=["hf", "vllm"])
     p_serve.add_argument("--quantization", default="none", choices=["none", "4bit", "8bit"])
     p_serve.add_argument("--host", default="0.0.0.0")
     p_serve.add_argument("--port", type=int, default=8000)
@@ -206,6 +211,7 @@ def main() -> None:
     p_stress.add_argument("--buckets", type=int, default=4096)
     p_stress.add_argument("--mode", default="instant", choices=["instant", "fast", "balanced", "exact"])
     p_stress.add_argument("--quantization", default="none", choices=["none", "4bit", "8bit"])
+    p_stress.add_argument("--auto-resize", action="store_true", help="Enable elastic bucket doubling under high occupancy")
     p_stress.add_argument("--offline", action="store_true")
     p_stress.add_argument("--out", default="benchmarks/stress_report.json")
 
@@ -228,6 +234,7 @@ def main() -> None:
 
         os.environ["ENGRAM_MODEL_ID"] = args.model
         os.environ["ENGRAM_VAULT_DIR"] = args.vault_dir
+        os.environ["ENGRAM_BACKEND"] = args.backend
         os.environ["ENGRAM_QUANTIZATION"] = args.quantization
         os.environ["ENGRAM_DEMO_MODE"] = "0" if args.production else "1"
         if args.offline:
@@ -269,6 +276,7 @@ def main() -> None:
             mode=args.mode,
             quantization=args.quantization,
             offline=args.offline,
+            auto_resize=args.auto_resize,
             report_path=args.out,
         )
         print("\n=== ENGRAM VAULT SCALE STRESS REPORT ===")

@@ -240,12 +240,14 @@ class VaultManager:
         num_heads: int = 4,
         num_buckets: int = 4096,
         encryption_key: Optional[str] = None,
+        auto_resize: bool = False,
     ) -> None:
         self.model_spec = model_spec
         self.vault_dir = Path(vault_dir)
         self.vault_dir.mkdir(parents=True, exist_ok=True)
         self.num_heads = num_heads
         self.num_buckets = num_buckets
+        self.auto_resize = auto_resize
         self.encryption_key = encryption_key or os.environ.get("ENGRAM_VAULT_KEY")
         self.audit = AuditLedger(self.vault_dir / "audit_log.jsonl")
         self._lock = threading.RLock()
@@ -284,6 +286,7 @@ class VaultManager:
             model_spec=self.model_spec,
             num_heads=self.num_heads,
             num_buckets=self.num_buckets,
+            auto_resize=self.auto_resize,
         )
         self._vaults[vid] = v
         v.save(self.vault_path(vid), encryption_key=self.encryption_key)

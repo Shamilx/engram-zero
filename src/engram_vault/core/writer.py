@@ -259,6 +259,24 @@ class EngramWriter:
                 f"{entity}'s {rel_phrase} is",
                 f"Q: What is the {rel_phrase} of {entity}?\nA:",
             ]
+            # For Instruct/Chat models, add a chat-formatted template so the leaf aligns
+            # with chat-template hidden states and counters Instruct refusal priors.
+            if getattr(self.tokenizer, "chat_template", None) and hasattr(
+                self.tokenizer, "apply_chat_template"
+            ):
+                try:
+                    chat_tmpl = self.tokenizer.apply_chat_template(
+                        [
+                            {"role": "system", "content": "Answer concisely with the fact."},
+                            {"role": "user", "content": f"What is the {rel_phrase} of {entity}?"},
+                        ],
+                        tokenize=False,
+                        add_generation_prompt=True,
+                    )
+                    if isinstance(chat_tmpl, str) and entity in chat_tmpl:
+                        templates.append(chat_tmpl)
+                except Exception:
+                    pass
 
         in_dev = self._input_device()
         layer_dev = self._layer_device()

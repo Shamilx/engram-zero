@@ -32,6 +32,7 @@ from engram_vault.adapters.token_locator import find_all_entity_final_token_pos,
 from engram_vault.core.hash_table import FactEntry, MultiHeadHashTable
 from engram_vault.core.router import RouteResult, VaultRouter
 from engram_vault.core.writer import WriteTelemetry
+from engram_vault.security.auth import ApiKeyStore
 from engram_vault.storage.vault import Vault
 from engram_vault.storage.vault_manager import VaultManager
 
@@ -401,6 +402,7 @@ class EngramVLLMEngine:
             num_buckets=num_buckets,
             encryption_key=encryption_key,
         )
+        self.api_keys = ApiKeyStore(self.vaults.vault_dir / "api_keys.json")
 
     @classmethod
     def attach(
@@ -809,6 +811,32 @@ class EngramVLLMEngine:
             })
         return results
 
+    def write(
+        self,
+        vault_id: str,
+        entity: str,
+        relation: str,
+        value: str,
+        role: str = "admin",
+        operator: str = "vllm-sdk",
+        mode: Any = "instant",
+        steps: Optional[int] = None,
+        lr: Optional[float] = None,
+        templates: Optional[List[str]] = None,
+        aliases: Optional[List[str]] = None,
+    ) -> WriteTelemetry:
+        """Drop-in API parity with `EngramEngine.write()` (executes 0-step Closed-Form in vLLM)."""
+        return self.write_instant(
+            vault_id=vault_id,
+            entity=entity,
+            relation=relation,
+            value=value,
+            role=role,
+            operator=operator,
+            aliases=aliases,
+            templates=templates,
+        )
+
     @torch.inference_mode()
     def query(
         self,
@@ -816,13 +844,15 @@ class EngramVLLMEngine:
         role: str = "executive",
         operator: str = "vllm-sdk",
         vault_ids: Optional[List[str]] = None,
-        max_tokens: int = 24,
+        max_tokens: Optional[int] = None,
+        max_new_tokens: Optional[int] = None,
         temperature: float = 0.0,
         semantic_threshold: float = 0.78,
     ) -> Dict[str, Any]:
+        resolved_max = max_tokens if max_tokens is not None else (max_new_tokens if max_new_tokens is not None else 24)
         return self.query_batch(
             [{"prompt": prompt, "role": role, "operator": operator, "vault_ids": vault_ids}],
-            max_tokens=max_tokens,
+            max_tokens=resolved_max,
             temperature=temperature,
             semantic_threshold=semantic_threshold,
         )[0]

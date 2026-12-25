@@ -268,4 +268,24 @@ def test_vllm_concurrent_batch_rbac_live_instant_write_and_hot_mount(tmp_path: P
     with pytest.raises(ModelFingerprintMismatchError):
         engine.hot_mount(bad_path)
 
+    # 6. Verify drop-in FastAPI OpenAI SSE streaming (`stream=True`) on vLLM engine
+    from fastapi.testclient import TestClient
+    from api.main import create_app
+
+    app = create_app(engine=engine, demo_mode=True)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/chat/completions",
+            json={
+                "messages": [{"role": "user", "content": "The country of Helios is"}],
+                "max_tokens": 8,
+                "stream": True,
+            },
+            headers={"X-Engram-Role": "executive"},
+        )
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers.get("content-type", "")
+        assert "chat.completion.chunk" in resp.text
+        assert "data: [DONE]" in resp.text
+
     engine.close()

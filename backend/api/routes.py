@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 
 from api.schemas import (
     ArenaCompareRequest,
@@ -144,6 +144,7 @@ def write_fact(
             steps=req.steps,
             lr=req.lr,
             templates=req.templates,
+            aliases=req.aliases,
         )
         return {
             "vault_id": tel.vault_id,
@@ -475,9 +476,62 @@ def openai_chat_completions(
     role = _resolve_role(request, authorization, x_api_key, x_engram_role, "executive")
     if not req.messages:
         raise HTTPException(status_code=400, detail="messages must be non-empty.")
+
+    prompt_text = req.messages[-1].content
+    cmpl_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+    created_ts = int(time.time())
+
+    if req.stream:
+        def _sse_iter():
+            if hasattr(eng, "query_stream"):
+                for evt in eng.query_stream(
+                    prompt=prompt_text,
+                    role=role,
+                    operator="openai-api-stream",
+                    max_new_tokens=req.max_tokens,
+                    temperature=req.temperature,
+                ):
+                    if evt["event"] == "delta":
+                        chunk = {
+                            "id": cmpl_id,
+                            "object": "chat.completion.chunk",
+                            "created": created_ts,
+                            "model": eng.spec.model_id,
+                            "choices": [{"index": 0, "delta": {"content": evt["content"]}, "finish_reason": None}],
+                        }
+                        yield f"data: {json.dumps(chunk)}\n\n"
+            else:
+                res_s = eng.query(
+                    prompt=prompt_text,
+                    role=role,
+                    operator="openai-api-stream",
+                    max_new_tokens=req.max_tokens,
+                    temperature=req.temperature,
+                )
+                chunk = {
+                    "id": cmpl_id,
+                    "object": "chat.completion.chunk",
+                    "created": created_ts,
+                    "model": eng.spec.model_id,
+                    "choices": [{"index": 0, "delta": {"content": res_s["answer"]}, "finish_reason": None}],
+                }
+                yield f"data: {json.dumps(chunk)}\n\n"
+
+            done_chunk = {
+                "id": cmpl_id,
+                "object": "chat.completion.chunk",
+                "created": created_ts,
+                "model": eng.spec.model_id,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            }
+            yield f"data: {json.dumps(done_chunk)}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(_sse_iter(), media_type="text/event-stream")
+
     try:
         res = eng.query(
-            prompt=req.messages[-1].content,
+            prompt=prompt_text,
             role=role,
             operator="openai-api",
             max_new_tokens=req.max_tokens,
@@ -487,9 +541,9 @@ def openai_chat_completions(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     return {
-        "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
+        "id": cmpl_id,
         "object": "chat.completion",
-        "created": int(time.time()),
+        "created": created_ts,
         "model": eng.spec.model_id,
         "choices": [
             {
