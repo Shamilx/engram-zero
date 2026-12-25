@@ -80,8 +80,11 @@ _DECLARATIVE_RULES = [
 
 
 def read_document_text(filename: str, raw_bytes: bytes) -> str:
-    """Decode uploaded .txt, .md, or .pdf bytes locally without external APIs."""
-    lower = filename.lower()
+    """Decode uploaded .txt, .md, .csv, .json, or .pdf bytes locally without external APIs."""
+    from pathlib import Path
+
+    name = Path(filename).name
+    lower = name.lower()
     if lower.endswith(".pdf"):
         try:
             from pypdf import PdfReader
@@ -91,9 +94,11 @@ def read_document_text(filename: str, raw_bytes: bytes) -> str:
             ) from exc
         reader = PdfReader(io.BytesIO(raw_bytes))
         return "\n".join((page.extract_text() or "") for page in reader.pages).strip()
-    if lower.endswith((".txt", ".md", ".csv", ".json", "")):
+    if lower.endswith((".txt", ".md", ".csv", ".json")) or "." not in name:
         return raw_bytes.decode("utf-8", errors="replace").strip()
-    raise ValueError(f"Unsupported document format: {filename}. Supported: .txt, .md, .pdf")
+    raise ValueError(
+        f"Unsupported document format: {filename}. Supported: .txt, .md, .csv, .json, .pdf"
+    )
 
 
 def deduplicate_latest(facts: List[ExtractedFact]) -> List[ExtractedFact]:

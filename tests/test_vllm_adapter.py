@@ -268,12 +268,16 @@ def test_vllm_concurrent_batch_rbac_live_instant_write_and_hot_mount(tmp_path: P
     with pytest.raises(ModelFingerprintMismatchError):
         engine.hot_mount(bad_path)
 
-    # 6. Verify drop-in FastAPI OpenAI SSE streaming (`stream=True`) on vLLM engine
+    # 6. Verify drop-in packaged FastAPI server (`engram_vault.server.main`) on vLLM engine
     from fastapi.testclient import TestClient
-    from api.main import create_app
+    from engram_vault.server.main import create_app
 
     app = create_app(engine=engine, demo_mode=True)
     with TestClient(app) as client:
+        h_resp = client.get("/v1/health")
+        assert h_resp.status_code == 200
+        assert h_resp.json()["backend"] == "vllm"
+
         resp = client.post(
             "/v1/chat/completions",
             json={
@@ -287,5 +291,22 @@ def test_vllm_concurrent_batch_rbac_live_instant_write_and_hot_mount(tmp_path: P
         assert "text/event-stream" in resp.headers.get("content-type", "")
         assert "chat.completion.chunk" in resp.text
         assert "data: [DONE]" in resp.text
+
+        # Verify /v1/ingest/extract works on vLLM via bypass_hooks() + generate_raw()
+        ext_resp = client.post(
+            "/v1/ingest/extract",
+            json={"text": "MeridianHQ is located in Germany."},
+            headers={"X-Engram-Role": "admin"},
+        )
+        assert ext_resp.status_code == 200
+        assert ext_resp.json()["count"] >= 1
+
+        # Verify /v1/arena/compare returns clean 501 (not 500) on vLLM
+        arena_resp = client.post(
+            "/v1/arena/compare",
+            json={"prompt": "The country of Helios is"},
+            headers={"X-Engram-Role": "executive"},
+        )
+        assert arena_resp.status_code == 501
 
     engine.close()

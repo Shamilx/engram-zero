@@ -229,7 +229,6 @@ def main() -> None:
 
     args = parser.parse_args()
     if args.command == "serve":
-        import sys
         import uvicorn
 
         os.environ["ENGRAM_MODEL_ID"] = args.model
@@ -239,10 +238,7 @@ def main() -> None:
         os.environ["ENGRAM_DEMO_MODE"] = "0" if args.production else "1"
         if args.offline:
             os.environ["HF_HUB_OFFLINE"] = "1"
-        backend_dir = Path(__file__).resolve().parents[2] / "backend"
-        if backend_dir.exists() and str(backend_dir) not in sys.path:
-            sys.path.insert(0, str(backend_dir))
-        uvicorn.run("api.main:app", host=args.host, port=args.port)
+        uvicorn.run("engram_vault.server.main:app", host=args.host, port=args.port)
     elif args.command == "inspect":
         info = Vault.inspect_archive(args.path, encryption_key=args.key)
         print(json.dumps(info, indent=2, ensure_ascii=False))

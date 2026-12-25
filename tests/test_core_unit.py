@@ -409,3 +409,16 @@ def test_open_world_semantic_router_aliases_and_locality_guard():
         semantic_fn=lambda _p: anisotropic_unrelated,
     )
     assert r_loc is None
+
+
+def test_extractor_rejects_binary_extensions_and_packaged_server_imports():
+    from engram_vault.ingestion.extractor import read_document_text
+    from engram_vault.server.main import create_app
+
+    assert callable(create_app)
+    assert read_document_text("notes.txt", b"hello") == "hello"
+    assert read_document_text("README", b"plain") == "plain"
+    with pytest.raises(ValueError):
+        read_document_text("malware.exe", b"\x00\x01\x02")
+    with pytest.raises(ValueError):
+        read_document_text("photo.png", b"\x89PNG")

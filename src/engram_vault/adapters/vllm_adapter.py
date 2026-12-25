@@ -811,6 +811,34 @@ class EngramVLLMEngine:
             })
         return results
 
+    @contextmanager
+    def bypass_hooks(self) -> Iterator[None]:
+        """Temporarily suspend any active Engram injection in the current context."""
+        tok = self.hook_ctrl._inject_var.set(None)
+        with self.hook_ctrl._thread_lock:
+            prev_fb = self.hook_ctrl._fallback_inject
+            self.hook_ctrl._fallback_inject = None
+        try:
+            yield
+        finally:
+            self.hook_ctrl._inject_var.reset(tok)
+            with self.hook_ctrl._thread_lock:
+                self.hook_ctrl._fallback_inject = prev_fb
+
+    @torch.inference_mode()
+    def generate_raw(
+        self,
+        prompt: str,
+        max_new_tokens: int = 256,
+        temperature: float = 0.0,
+    ) -> Tuple[str, int]:
+        """Run the frozen vLLM backbone with all Engram hooks bypassed (e.g. for fact extraction)."""
+        ids = self._tokenize_ids(prompt)
+        prompt_tokens = int(ids.shape[0])
+        with self._lock, self.bypass_hooks():
+            outs = self._run_generate([prompt], max_tokens=max_new_tokens, temperature=temperature)
+        return (outs[0] if outs else ""), prompt_tokens
+
     def write(
         self,
         vault_id: str,
@@ -836,6 +864,29 @@ class EngramVLLMEngine:
             aliases=aliases,
             templates=templates,
         )
+
+    def write_batch(
+        self,
+        vault_id: str,
+        items: List[Tuple[str, str, str]],
+        role: str = "admin",
+        operator: str = "vllm-sdk",
+        mode: Any = "instant",
+        steps: Optional[int] = None,
+        lr: Optional[float] = None,
+    ) -> List[WriteTelemetry]:
+        """Batch write API parity with `EngramEngine.write_batch()` (executes 0-step Closed-Form)."""
+        return [
+            self.write_instant(
+                vault_id=vault_id,
+                entity=entity,
+                relation=relation,
+                value=value,
+                role=role,
+                operator=operator,
+            )
+            for entity, relation, value in items
+        ]
 
     @torch.inference_mode()
     def query(

@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     ENGRAM_MODEL_ID=Qwen/Qwen2.5-3B \
     ENGRAM_VAULT_DIR=/data/vaults
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 COPY backend ./backend
 

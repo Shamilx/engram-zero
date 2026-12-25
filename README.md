@@ -1,14 +1,13 @@
 # Engram Zero (`engram-zero`)
 
-[![PyPI version](https://img.shields.io/pypi/v/engram-zero.svg?v=0.2.1)](https://pypi.org/project/engram-zero/)
-[![Live Site](https://img.shields.io/badge/Site-engram--zero.vercel.app-000000.svg)](https://engram-zero.vercel.app)
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Shamilx/engram-zero/blob/main/notebooks/colab_quickstart.ipynb)
+[![PyPI version](https://img.shields.io/pypi/v/engram-zero.svg)](https://pypi.org/project/engram-zero/)
 [![Paper on Zenodo](https://img.shields.io/badge/Paper-Zenodo%2025570355-0f766e.svg)](https://zenodo.org/records/25570355)
+[![Live Site](https://img.shields.io/badge/Site-engram--zero.vercel.app-000000.svg)](https://engram-zero.vercel.app)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**Private, role-isolated memory for local LLMs (`Qwen`, `Llama`, `Mistral`, `Gemma`, `DeepSeek`, `Phi`).**
+**Attachable, role-isolated RAM memory for frozen local LLMs (`Qwen`, `Llama`, `Mistral`, `Gemma`, `DeepSeek`, `Phi`).**
 
-Store live facts in CPU RAM instead of stuffing prompts or retraining model weights. Delete any single fact in under `0.2 ms` with a verifiable audit trail.
+Store structured facts in CPU RAM hash tables instead of stuffing long prompts or fine-tuning base weights. Enforce per-role vault isolation before generation runs, and physically erase any single fact in under `0.2 ms` with a SHA-256 hash-chained audit trail.
 
 - **Website & Docs:** https://engram-zero.vercel.app
 - **Research Paper:** https://zenodo.org/records/25570355
@@ -17,9 +16,9 @@ Store live facts in CPU RAM instead of stuffing prompts or retraining model weig
 
 ## Why Use Engram Zero
 
-- **Keep prompts short and fast (vs. RAG):** Stuffing 50+ facts into the prompt slows down every reply and drops multi-step accuracy to `24%`. Engram Zero keeps prompt length flat and holds `88–100%` 2-hop accuracy.
-- **Delete one fact without retraining (vs. LoRA / Fine-Tuning):** Model training is slow, erases older knowledge, and cannot cleanly remove one customer's record for GDPR. Engram Zero never touches base model weights and zeroes a fact in `<0.2 ms`.
-- **Enforce permissions before the model runs:** Facts live in separate vaults per role (`employee`, `executive`, `admin`). Unauthorized users never have restricted memory loaded during their request.
+- **Flat prompt length on multi-step queries (vs. RAG):** Stuffing 50 facts into the prompt slows down every reply (`6.7x` slower on T4) and drops 2-hop accuracy to `24%`. Engram Zero adds `0` prompt tokens and holds `88–100%` 2-hop accuracy.
+- **Delete one fact without retraining (vs. LoRA / Fine-Tuning):** Online fine-tuning is slow (`311.9 s`), causes catastrophic forgetting (`25%` locality), and cannot cleanly delete a single user record. Engram Zero leaves `100%` of base model weights frozen and zeroes a fact's RAM slices in `<0.2 ms`.
+- **Pre-inference RBAC isolation:** Facts live in separate `.engram` vaults per role (`employee`, `analyst`, `executive`, `admin`). Unauthorized sessions never mount restricted vaults during the forward pass.
 
 ---
 
@@ -28,33 +27,63 @@ Store live facts in CPU RAM instead of stuffing prompts or retraining model weig
 ```bash
 pip install engram-zero
 
-# With local API server or 4-bit quantization support:
-pip install "engram-zero[serve,quant]"
+# Optional extras:
+pip install "engram-zero[serve]"        # Local OpenAI-compatible FastAPI server (engram serve)
+pip install "engram-zero[quant]"        # 4-bit / 8-bit bitsandbytes support
+pip install "engram-zero[vllm]"         # vLLM adapter (Linux + CUDA)
+pip install "engram-zero[serve,quant]"  # Full local server + 4-bit support
 ```
 
 ---
 
-## 3-Line Python SDK
+## Quickstart
+
+### 1. HuggingFace SDK (3 lines)
 
 ```python
 from engram_vault import EngramEngine, WriteMode
 
 engine = EngramEngine.from_pretrained("Qwen/Qwen2.5-3B-Instruct", vault_dir="./vaults")
-engine.write("exec_mergers", "ProjectValkyrie", "country", "France", role="admin", mode=WriteMode.BALANCED)
+engine.write(
+    "exec_mergers",
+    "ProjectValkyrie",
+    "country",
+    "France",
+    role="admin",
+    mode=WriteMode.BALANCED,
+    aliases=["Valkyrie"],
+)
 res = engine.query("The capital of ProjectValkyrie's country is", role="executive")
 ```
 
-Attach to a model you already loaded in memory:
+Attach to an already-loaded model, stream tokens, or delete permanently:
 
 ```python
 engine = EngramEngine.attach(model, tokenizer, model_id="Qwen/Qwen2.5-3B-Instruct", vault_dir="./vaults")
-```
 
-Delete a fact permanently and verify the tamper-evident audit log:
+for evt in engine.query_stream("The capital of Valkyrie's country is", role="executive"):
+    if evt["event"] == "delta":
+        print(evt["content"], end="", flush=True)
 
-```python
 engine.delete("exec_mergers", "ProjectValkyrie", "country", role="admin")
 assert engine.verify_audit()["valid"] is True
+```
+
+### 2. vLLM Adapter (Concurrent RBAC Batching + Zero-Downtime Hot-Mount)
+
+Compile a `BALANCED` (8-step) `.engram` vault offline with `EngramEngine`, then hot-mount it into a live `vLLM` instance (`<5 ms`, Model Fingerprint verified) or write live `INSTANT` (0-step) facts directly inside `vLLM`:
+
+```python
+from engram_vault import EngramVLLMEngine
+
+veng = EngramVLLMEngine.from_pretrained("Qwen/Qwen2.5-3B-Instruct", vault_dir="./vaults")
+veng.hot_mount("./vaults/exec_mergers.engram", vault_id="exec_mergers")
+
+# Single flattened GPU forward pass with strict per-request RBAC isolation
+results = veng.query_batch([
+    {"prompt": "ProjectValkyrie's country's capital is", "role": "executive"},
+    {"prompt": "ProjectValkyrie's country's capital is", "role": "employee"},
+])
 ```
 
 ---
@@ -62,18 +91,21 @@ assert engine.verify_audit()["valid"] is True
 ## CLI
 
 ```bash
-# Start a local OpenAI-compatible server
+# Start OpenAI-compatible server (supports POST /v1/chat/completions with stream=True)
 engram serve --model Qwen/Qwen2.5-3B --port 8000
+engram serve --model Qwen/Qwen2.5-3B-Instruct --backend vllm --port 8000
 
-# Production mode with role-bound API keys
+# Production API key lifecycle (SHA-256 hashed, live server hot-reload)
 engram keygen --role executive --label "ceo-agent"
+engram keys
+engram revoke <key_id>
 engram serve --model Qwen/Qwen2.5-7B-Instruct --quantization 4bit --production --offline
 
-# Inspect, migrate between models, and benchmark
+# Vault inspection, cross-model migration, and scale stress testing
 engram inspect ./vault_data/exec_mergers.engram
 engram migrate old.engram --model Qwen/Qwen2.5-7B-Instruct --out new.engram
 engram bench
-engram stress --model Qwen/Qwen2.5-3B --facts 200 --buckets 4096 --mode instant
+engram stress --model Qwen/Qwen2.5-3B --facts 1000 --buckets 4096 --auto-resize --mode instant
 ```
 
 ---
@@ -103,21 +135,41 @@ Full logs: [benchmarks/STAGE2_RESULTS.md](benchmarks/STAGE2_RESULTS.md).
 
 ---
 
-## How It Works (Short Version)
+## Repository Structure
 
-1. **Frozen model, external RAM:** Base model weights never change. Facts are stored as compact vectors in CPU RAM.
-2. **Injected mid-pass:** When a user asks a question, only the vaults their role can access are active. Matching facts are injected directly into the model's hidden state one-third of the way through generation — no extra prompt tokens.
-3. **Verifiable deletion:** Deleting a fact zeroes its RAM slice immediately and logs a SHA-256 hash-chained entry (`GET /v1/audit/verify`, `GET /v1/audit/certificate/{hash}`).
-
-For the full mathematical formulation and ablation studies, see the [Writable Engram paper](https://zenodo.org/records/25570355).
+```text
+src/engram_vault/
+├── core/          # Float32 4-head BLAKE2b hash table, L//3 hooks, prefix-cached writer, semantic+alias router
+├── adapters/      # Model inspector, 4-bit/8-bit loader, offset_mapping token locator, vLLM ragged adapter
+├── storage/       # Sparse v2 .engram archives, Model Fingerprint Guard, RBAC VaultManager, SHA-256 audit log
+├── security/      # SHA-256 role-bound API keys with mtime hot-reload and revocation
+├── ingestion/     # Offline local-LLM document-to-vault extractor and state sync
+├── server/        # Packaged FastAPI OpenAI-compatible server (powers `engram serve`)
+├── engine.py      # High-level EngramEngine SDK (attach, write, write_batch, query, query_stream, delete)
+└── cli.py         # `engram` CLI entrypoint
+backend/           # Docker build and compatibility shims for docker-compose deployments
+frontend/          # Next.js docs, benchmarks showcase, and local operator console
+benchmarks/        # Stage 2 evaluation scripts and verified Tesla T4 benchmark logs
+tests/             # Unit tests, vLLM fused-residual ragged tests, and real Qwen2.5-0.5B integration test
+```
 
 ---
 
-## What It Doesn't Do Yet (`v0.2.1`)
+## How It Works
 
-- **Not a PDF/document search replacement:** Use RAG for long unstructured documents. Use Engram Zero for structured entity state (`customer -> status`, `project -> country`), role isolation, and instant deletion.
-- **Open-world routing benchmarks:** `v0.2.1` added an indexed semantic + alias router with multilingual relation synonyms; updated large-scale open-world T4 benchmarks are pending (earlier `v0.1.0` 37-way routing scored `48%`).
-- **Production serving engines:** Currently runs on HuggingFace `transformers`. Native `vLLM` / `SGLang` support and `100k+` fact routing are next on the roadmap.
+1. **Frozen backbone, float32 RAM table:** Base weights stay `requires_grad=False`. Facts are stored as 4-head BLAKE2b float32 vectors in CPU RAM and persisted as Sparse v2 `.engram` archives bound to a SHA-256 Model Fingerprint.
+2. **Clamped injection at Layer `L // 3`:** Authorized vaults are routed in `O(|prompt|)` via an inverted entity/alias index with a locality-guarded Layer `L // 3` semantic fallback, then injected with `h_post = h_p + clamp(e, tau * ||h_p||_2)` strictly on prefill (`pos > 0` target extraction avoids attention-sink distortion).
+3. **Verifiable physical erasure:** Deleting a fact zeroes its owned RAM slices in `<0.2 ms` (collision-safe via `slot_owner`) and records a hash-chained audit entry (`GET /v1/audit/verify`, `GET /v1/audit/certificate/{hash}`).
+
+For full mathematical proofs and ablations, see the [Writable Engram paper](https://zenodo.org/records/25570355).
+
+---
+
+## Current Limitations (`v0.3.2`)
+
+- **Not a PDF/document search replacement:** Use RAG for long unstructured documents. Use Engram Zero for structured entity state (`customer -> status`, `project -> country`), pre-inference role isolation, and sub-millisecond deletion.
+- **vLLM CUDA verification:** `EngramVLLMEngine` (fused-residual ragged hooks, concurrent RBAC batching, hot-mount, APC safety guard) passes local PyTorch fused-residual tests; end-to-end Linux/CUDA T4 benchmark logs are next.
+- **High-occupancy scale curves (`1,000+` facts):** Verified up to `200` facts on T4 so far (`2.17%` collision, flat decode latency); `1,000–5,000` fact accuracy curves with `--auto-resize` are next.
 
 ---
 
