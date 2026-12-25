@@ -5,7 +5,6 @@ import { motion } from "framer-motion";
 import { Check, Copy } from "lucide-react";
 import { SiteNav } from "@/components/SiteNav";
 import { SiteFooter } from "@/components/SiteFooter";
-import { InstallBar } from "@/components/InstallBar";
 import { PrintCode } from "@/components/PrintCode";
 import { AppleReveal } from "@/components/AppleReveal";
 
@@ -187,9 +186,6 @@ export default function DocsPage() {
           <p className="mt-4 max-w-[54ch] text-base leading-relaxed text-ink-2 sm:text-[18px]">
             Attach Engram Zero to any frozen HuggingFace CausalLM in Python or serve an OpenAI-compatible local endpoint.
           </p>
-          <div className="mt-8 flex w-full justify-center">
-            <InstallBar />
-          </div>
         </div>
       </header>
 
