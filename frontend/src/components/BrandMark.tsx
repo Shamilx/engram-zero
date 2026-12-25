@@ -1,38 +1,30 @@
-import React from "react";
-
-interface BrandMarkProps {
-  size?: number;
-  inverted?: boolean;
+export function BrandMark({
+  className = "h-7 w-7",
+  size,
+}: {
   className?: string;
-}
-
-/**
- * Engram Zero mark:
- * Frozen model chassis with a docked, hot-swappable memory cartridge and active emerald slice.
- */
-export function BrandMark({ size = 28, inverted = false, className = "" }: BrandMarkProps) {
-  const bg = inverted ? "#FFFFFF" : "#0B0C0F";
-  const fg = inverted ? "#0B0C0F" : "#FFFFFF";
-  const slot = inverted ? "rgba(11,12,15,0.16)" : "rgba(255,255,255,0.16)";
-
+  size?: number;
+}) {
   return (
     <svg
+      viewBox="0 0 100 100"
       width={size}
       height={size}
-      viewBox="0 0 32 32"
       fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={size ? undefined : className}
       aria-hidden="true"
-      className={className}
     >
-      <rect width="32" height="32" rx="8.5" fill={bg} />
-      {/* Base model frame */}
-      <rect x="6.5" y="7" width="19" height="18" rx="4" stroke={slot} strokeWidth="1.5" />
-      {/* Top & bottom frozen strata */}
-      <rect x="9.5" y="10" width="13" height="2.6" rx="1.3" fill={fg} />
-      <rect x="9.5" y="19.4" width="13" height="2.6" rx="1.3" fill={fg} />
-      {/* Swappable middle memory cartridge + active emerald pin */}
-      <rect x="9.5" y="14.5" width="4.5" height="3" rx="1.5" fill="#10B981" />
-      <rect x="15.5" y="14.5" width="9" height="3" rx="1.5" fill={fg} />
+      {/* Main architectural Zero ring with precision 45-degree chamfered dock */}
+      <path
+        d="M 74 24.52 A 35 35 0 1 0 74 75.48 L 74 70.7 L 64.8 61.5 L 61.83 61.5 A 16.5 16.5 0 1 1 61.83 38.5 L 64.8 38.5 L 74 29.3 Z"
+        fill="currentColor"
+      />
+      {/* Interlocking detachable modular memory wedge */}
+      <path
+        d="M 74.2 33.8 L 81.02 33.8 A 35 35 0 0 1 81.02 66.2 L 74.2 66.2 L 64.9 56.9 A 16.5 16.5 0 0 0 64.9 43.1 Z"
+        fill="currentColor"
+      />
     </svg>
   );
 }

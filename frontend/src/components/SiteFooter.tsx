@@ -1,124 +1,112 @@
 import Link from "next/link";
-import { BrandMark } from "@/components/BrandMark";
+import { BrandMark } from "./BrandMark";
 
 export function SiteFooter() {
   return (
-    <footer className="px-4 pb-8 pt-6 sm:px-6 lg:px-8">
-      <div className="mx-auto max-w-[1280px] overflow-hidden rounded-[32px] bg-[#0C0D10] px-7 pt-16 pb-10 text-paper sm:px-12 lg:px-14">
-        <div className="grid grid-cols-1 gap-12 border-b border-paper/12 pb-14 lg:grid-cols-12">
-          <div className="lg:col-span-5">
-            <div className="flex items-center gap-3">
-              <BrandMark size={30} inverted />
-              <span className="text-base font-semibold tracking-[-0.02em] text-paper">
+    <footer className="border-t border-rule bg-paper">
+      <div className="site-container py-16">
+        <div className="grid grid-cols-1 gap-12 md:grid-cols-12">
+          <div className="md:col-span-5">
+            <Link href="/" className="inline-flex items-center gap-2.5 text-ink no-underline">
+              <BrandMark className="h-6 w-6 text-ink" />
+              <span className="text-[15px] font-semibold tracking-[-0.02em] text-ink">
                 Engram Zero
               </span>
-            </div>
-            <p className="mt-4 max-w-[38ch] text-sm leading-relaxed text-paper/65">
-              Open-source (Apache-2.0), hot-swappable, role-isolated memory vaults for local HuggingFace models.
+            </Link>
+            <p className="mt-4 max-w-sm text-[14px] leading-relaxed text-muted">
+              Role-isolated CPU RAM memory for local open-weights LLMs. Apache-2.0 open source, built for HuggingFace transformers and vLLM.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-8 sm:grid-cols-3 lg:col-span-7">
+          <div className="grid grid-cols-2 gap-8 sm:grid-cols-3 md:col-span-7">
             <div>
-              <div className="text-xs font-semibold text-paper">Product</div>
-              <ul className="mt-4 space-y-2.5 text-sm text-paper/65">
+              <p className="text-[13px] font-medium text-ink">Product</p>
+              <ul className="mt-3 space-y-2.5 text-[14px] text-muted">
                 <li>
-                  <Link href="/console" className="hover:text-paper">
-                    Local Console (Self-hosted)
-                  </Link>
-                </li>
-                <li>
-                  <Link href="/console/arena" className="hover:text-paper">
-                    Engram vs. RAG Arena
-                  </Link>
-                </li>
-                <li>
-                  <Link href="/console/ingest" className="hover:text-paper">
-                    Offline Document Ingest
-                  </Link>
-                </li>
-                <li>
-                  <Link href="/pricing" className="hover:text-paper">
-                    Plans &amp; Pilot
-                  </Link>
-                </li>
-              </ul>
-            </div>
-
-            <div>
-              <div className="text-xs font-semibold text-paper">Engineering</div>
-              <ul className="mt-4 space-y-2.5 text-sm text-paper/65">
-                <li>
-                  <Link href="/benchmarks" className="hover:text-paper">
-                    Benchmarks
-                  </Link>
-                </li>
-                <li>
-                  <Link href="/security" className="hover:text-paper">
-                    Security &amp; Unlearning
-                  </Link>
-                </li>
-                <li>
-                  <Link href="/docs" className="hover:text-paper">
+                  <Link href="/docs" className="transition-colors duration-150 hover:text-ink">
                     Documentation
                   </Link>
                 </li>
                 <li>
-                  <Link href="/console/audit" className="hover:text-paper">
-                    Audit Proofs
+                  <Link href="/benchmarks" className="transition-colors duration-150 hover:text-ink">
+                    T4 Benchmarks
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/security" className="transition-colors duration-150 hover:text-ink">
+                    Security model
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/pricing" className="transition-colors duration-150 hover:text-ink">
+                    Licensing
                   </Link>
                 </li>
               </ul>
             </div>
 
             <div>
-              <div className="text-xs font-semibold text-paper">Research</div>
-              <ul className="mt-4 space-y-2.5 text-sm text-paper/65">
+              <p className="text-[13px] font-medium text-ink">Open source</p>
+              <ul className="mt-3 space-y-2.5 text-[14px] text-muted">
                 <li>
                   <a
                     href="https://github.com/Shamilx/engram-zero"
                     target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-paper"
+                    rel="noopener noreferrer"
+                    className="transition-colors duration-150 hover:text-ink"
                   >
-                    GitHub (Apache-2.0)
+                    GitHub repository
                   </a>
                 </li>
                 <li>
                   <a
                     href="https://pypi.org/project/engram-zero/"
                     target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-paper"
+                    rel="noopener noreferrer"
+                    className="transition-colors duration-150 hover:text-ink"
                   >
-                    PyPI (engram-zero)
+                    PyPI package
                   </a>
                 </li>
                 <li>
                   <a
                     href="https://zenodo.org/records/25570355"
                     target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-paper"
+                    rel="noopener noreferrer"
+                    className="transition-colors duration-150 hover:text-ink"
                   >
-                    Paper on Zenodo
+                    Writable Engram paper
                   </a>
                 </li>
+              </ul>
+            </div>
+
+            <div>
+              <p className="text-[13px] font-medium text-ink">Local UI</p>
+              <ul className="mt-3 space-y-2.5 text-[14px] text-muted">
                 <li>
-                  <span className="text-paper/50">Shamil Shamiyev</span>
+                  <Link href="/console" className="transition-colors duration-150 hover:text-ink">
+                    Local console
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/docs#server" className="transition-colors duration-150 hover:text-ink">
+                    OpenAI server
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/docs#vllm" className="transition-colors duration-150 hover:text-ink">
+                    vLLM adapter
+                  </Link>
                 </li>
               </ul>
             </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-end justify-between gap-4 pt-9">
-          <div className="text-[clamp(2.2rem,6.5vw,5.25rem)] font-semibold leading-[0.9] tracking-[-0.045em] text-paper/95 select-none">
-            Engram Zero
-          </div>
-          <div className="pb-1 text-xs text-paper/50">
-            Runs locally on Qwen, Llama, Mistral, Gemma, DeepSeek, and Phi.
-          </div>
+        <div className="mt-14 flex flex-col justify-between gap-3 border-t border-rule pt-6 text-[13px] text-muted sm:flex-row sm:items-center">
+          <p>Apache-2.0 License. Runs fully on your own hardware.</p>
+          <p className="font-mono text-[12px] text-muted">engram-zero</p>
         </div>
       </div>
     </footer>

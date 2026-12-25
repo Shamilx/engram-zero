@@ -14,6 +14,7 @@ from typing import Dict, List, Optional
 
 from engram_vault.adapters.model_inspector import ModelSpec
 from engram_vault.core.hash_table import MultiHeadHashTable
+from engram_vault.core.kv_store import KVQuantMode
 from engram_vault.storage.vault import ModelFingerprintMismatchError, Vault
 
 DEFAULT_VAULTS = ("public_ops", "exec_finance")
@@ -241,6 +242,7 @@ class VaultManager:
         num_buckets: int = 4096,
         encryption_key: Optional[str] = None,
         auto_resize: bool = False,
+        kv_quantization: KVQuantMode = "int8",
     ) -> None:
         self.model_spec = model_spec
         self.vault_dir = Path(vault_dir)
@@ -248,10 +250,15 @@ class VaultManager:
         self.num_heads = num_heads
         self.num_buckets = num_buckets
         self.auto_resize = auto_resize
+        self.kv_quantization: KVQuantMode = kv_quantization
         self.encryption_key = encryption_key or os.environ.get("ENGRAM_VAULT_KEY")
         self.audit = AuditLedger(self.vault_dir / "audit_log.jsonl")
         self._lock = threading.RLock()
         self._vaults: Dict[str, Vault] = {}
+        self._role_policies: Dict[str, Dict[str, List[str]]] = {
+            r: {perm: list(vs) for perm, vs in perms.items()}
+            for r, perms in ROLE_POLICIES.items()
+        }
 
         for p in sorted(self.vault_dir.glob("*.engram")):
             try:
@@ -259,6 +266,7 @@ class VaultManager:
                     p,
                     expected_fingerprint=self.model_spec.fingerprint,
                     encryption_key=self.encryption_key,
+                    auto_resize=self.auto_resize,
                 )
                 self._vaults[v.vault_id] = v
             except ModelFingerprintMismatchError:
@@ -287,13 +295,35 @@ class VaultManager:
             num_heads=self.num_heads,
             num_buckets=self.num_buckets,
             auto_resize=self.auto_resize,
+            kv_quantization=self.kv_quantization,
         )
         self._vaults[vid] = v
         v.save(self.vault_path(vid), encryption_key=self.encryption_key)
         return v
 
+    def register_role(
+        self,
+        role: str,
+        read_vaults: List[str],
+        write_vaults: Optional[List[str]] = None,
+        delete_vaults: Optional[List[str]] = None,
+    ) -> None:
+        """Register a custom multi-tenant RBAC role scoped to specific isolated vaults."""
+        with self._lock:
+            self._role_policies[role] = {
+                "read_vaults": [self.safe_vault_id(v) if v != "*" else "*" for v in read_vaults],
+                "write_vaults": [
+                    self.safe_vault_id(v) if v != "*" else "*"
+                    for v in (write_vaults if write_vaults is not None else read_vaults)
+                ],
+                "delete_vaults": [
+                    self.safe_vault_id(v) if v != "*" else "*"
+                    for v in (delete_vaults if delete_vaults is not None else read_vaults)
+                ],
+            }
+
     def check_rbac(self, role: str, vault_id: str, perm: str) -> None:
-        policy = ROLE_POLICIES.get(role)
+        policy = self._role_policies.get(role)
         if policy is None:
             raise PermissionError(f"Unknown role '{role}'.")
         allowed = policy[perm]
@@ -311,7 +341,7 @@ class VaultManager:
         raise PermissionError(f"Role '{role}' is not authorized for {perm} on vault '{vault_id}'.")
 
     def authorized_vault_ids(self, role: str, perm: str = "read_vaults") -> List[str]:
-        policy = ROLE_POLICIES.get(role)
+        policy = self._role_policies.get(role)
         if policy is None:
             raise PermissionError(f"Unknown role '{role}'.")
         allowed = policy[perm]
@@ -339,9 +369,9 @@ class VaultManager:
         with self._lock:
             return self._vaults[vid].save(self.vault_path(vid), encryption_key=self.encryption_key)
 
-    def authorized_tables(
+    def authorized_vaults(
         self, role: str, requested_vault_ids: Optional[List[str]] = None
-    ) -> tuple[List[str], Dict[str, MultiHeadHashTable]]:
+    ) -> tuple[List[str], Dict[str, Vault]]:
         allowed_ids = self.authorized_vault_ids(role, "read_vaults")
         if requested_vault_ids is not None:
             scoped_ids = []
@@ -353,8 +383,14 @@ class VaultManager:
         else:
             scoped_ids = allowed_ids
         with self._lock:
-            tables = {vid: self._vaults[vid].hash_table for vid in scoped_ids if vid in self._vaults}
-        return scoped_ids, tables
+            vaults = {vid: self._vaults[vid] for vid in scoped_ids if vid in self._vaults}
+        return scoped_ids, vaults
+
+    def authorized_tables(
+        self, role: str, requested_vault_ids: Optional[List[str]] = None
+    ) -> tuple[List[str], Dict[str, MultiHeadHashTable]]:
+        scoped_ids, vaults = self.authorized_vaults(role=role, requested_vault_ids=requested_vault_ids)
+        return scoped_ids, {vid: v.hash_table for vid, v in vaults.items()}
 
     def list_vaults(self, role: str) -> List[Dict]:
         auth_ids = set(self.authorized_vault_ids(role, "read_vaults"))
@@ -368,6 +404,8 @@ class VaultManager:
                     "authorized": authorized,
                     "facts_count": len(ht.entries) if authorized else None,
                     "ram_mb": round(ht.ram_mb(), 2),
+                    "kv_blocks_count": len(v.kv_store.blocks) if authorized else None,
+                    "kv_ram_mb": round(v.kv_store.ram_mb(), 3) if authorized else None,
                     "collision_rate_pct": round(ht.collision_rate(), 4) if authorized else None,
                     "model_fingerprint": v.fingerprint,
                 })

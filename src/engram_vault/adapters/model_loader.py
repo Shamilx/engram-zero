@@ -45,7 +45,8 @@ def load_backbone(
                 f"Quantization='{quantization}' via bitsandbytes requires a CUDA GPU."
             )
 
-        compute_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        has_hw_bf16 = torch.cuda.get_device_capability()[0] >= 8 and torch.cuda.is_bf16_supported()
+        compute_dtype = torch.bfloat16 if has_hw_bf16 else torch.float16
         if quantization == "4bit":
             bnb_cfg = BitsAndBytesConfig(
                 load_in_4bit=True,
@@ -71,7 +72,8 @@ def load_backbone(
         target_dev = torch.device(device)
 
     if target_dev.type == "cuda":
-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        has_hw_bf16 = torch.cuda.get_device_capability(target_dev)[0] >= 8 and torch.cuda.is_bf16_supported()
+        dtype = torch.bfloat16 if has_hw_bf16 else torch.float16
     else:
         dtype = torch.float32
 

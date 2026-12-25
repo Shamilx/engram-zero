@@ -47,7 +47,10 @@ def migrate_vault(
         num_buckets=old_vault.hash_table.num_buckets,
     )
 
-    items = [(e.entity, e.relation, e.value) for e in old_vault.hash_table.entries.values()]
+    items = [
+        (e.entity, e.relation, e.value, list(e.aliases) if e.aliases else None)
+        for e in old_vault.hash_table.entries.values()
+    ]
     tels = target_engine.writer.write_batch(
         hash_table=new_vault.hash_table,
         items=items,

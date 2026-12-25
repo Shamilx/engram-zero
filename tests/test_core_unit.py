@@ -422,3 +422,171 @@ def test_extractor_rejects_binary_extensions_and_packaged_server_imports():
         read_document_text("malware.exe", b"\x00\x01\x02")
     with pytest.raises(ValueError):
         read_document_text("photo.png", b"\x89PNG")
+
+
+def test_zero_collision_open_addressing_at_scale_and_persistence(tmp_path: Path):
+    spec = _spec(hidden=32)
+    # 1. 73% occupancy (1500 facts in 2048 buckets) with auto_resize=False -> 0.00% destructive collisions
+    vault = Vault("scale_zero_coll", spec, num_heads=4, num_buckets=2048, auto_resize=False)
+    ht = vault.hash_table
+    expected = {}
+    for i in range(1500):
+        ent = f"FactNode{i:04d}"
+        key = ht.make_key(ent, "attr")
+        v = torch.randn(32, dtype=torch.float32)
+        idxs, _ = ht.prepare_leaf(key, torch.device("cpu"), init_vec=v)
+        ht.commit(idxs, v, FactEntry(ent, "attr", f"Val{i}", float(i), 0, 0.1))
+        expected[key] = v
+
+    assert ht.collision_rate() == 0.0
+    assert ht.avg_probe_steps() < 3.0
+    for key, v in expected.items():
+        assert torch.allclose(ht.read_vector(key, torch.device("cpu"), torch.float32), v)
+
+    # 2. Save/Load round-trip preserves open-addressed slots bit-for-bit
+    archive = tmp_path / "scale_1500.engram"
+    vault.save(archive)
+    loaded = Vault.load(archive, expected_fingerprint=spec.fingerprint)
+    assert loaded.hash_table.collision_rate() == 0.0
+    for key, v in list(expected.items())[:100]:
+        assert torch.allclose(loaded.hash_table.read_vector(key, torch.device("cpu"), torch.float32), v)
+
+    # 3. Auto-resize from 256 -> 2048 buckets across 800 facts keeps 0.00% collisions
+    ht_auto = MultiHeadHashTable("auto_scale", hidden_size=32, num_heads=4, num_buckets=256, auto_resize=True)
+    vecs_auto = {}
+    for i in range(800):
+        ent = f"AutoNode{i:04d}"
+        key = ht_auto.make_key(ent, "country")
+        v = torch.randn(32, dtype=torch.float32)
+        idxs, _ = ht_auto.prepare_leaf(key, torch.device("cpu"), init_vec=v)
+        ht_auto.commit(idxs, v, FactEntry(ent, "country", "France", float(i), 0, 0.1))
+        vecs_auto[key] = v
+    assert ht_auto.collision_rate() == 0.0
+    assert ht_auto.num_buckets >= 1024
+    for key, v in vecs_auto.items():
+        assert torch.allclose(ht_auto.read_vector(key, torch.device("cpu"), torch.float32), v)
+
+
+def test_alias_slices_cascade_delete_resize_and_persistence(tmp_path: Path):
+    spec = _spec(hidden=32)
+    vault = Vault("alias_test", spec, num_heads=4, num_buckets=128)
+    ht = vault.hash_table
+
+    v_canon = torch.full((32,), 2.0, dtype=torch.float32)
+    v_alias = torch.full((32,), -3.5, dtype=torch.float32)
+    t_lat = torch.full((32,), 7.0, dtype=torch.float32)
+
+    idxs, _ = ht.prepare_leaf("Zorvax::country", torch.device("cpu"), init_vec=v_canon)
+    ht.commit(
+        idxs,
+        v_canon,
+        FactEntry("Zorvax", "country", "France", 1.0, 8, 50.0, aliases=["Z-Corp"]),
+        alias_vectors={"Z-Corp": v_alias},
+        target_latent_tensor=t_lat,
+    )
+
+    got_canon, used_al_c = ht.read_vector_for_match("Zorvax::country", "Zorvax", torch.device("cpu"), torch.float32)
+    got_alias, used_al_a = ht.read_vector_for_match("Zorvax::country", "z-corp", torch.device("cpu"), torch.float32)
+    assert used_al_c is False and torch.allclose(got_canon, v_canon)
+    assert used_al_a is True and torch.allclose(got_alias, v_alias)
+    assert torch.allclose(ht.get_target_latent("Zorvax::country"), t_lat)
+
+    # Resize must preserve both canonical and alias slices
+    ht.resize_buckets(256)
+    got_alias_post, used_post = ht.read_vector_for_match("Zorvax::country", "Z-Corp", torch.device("cpu"), torch.float32)
+    assert used_post is True and torch.allclose(got_alias_post, v_alias)
+
+    # Save + load must preserve canonical, alias, and target_latent
+    archive = tmp_path / "alias_vault.engram"
+    vault.save(archive)
+    reloaded = Vault.load(archive, expected_fingerprint=spec.fingerprint)
+    r_ht = reloaded.hash_table
+    r_alias, r_used = r_ht.read_vector_for_match("Zorvax::country", "Z-Corp", torch.device("cpu"), torch.float32)
+    assert r_used is True and torch.allclose(r_alias, v_alias)
+    assert torch.allclose(r_ht.get_target_latent("Zorvax::country"), t_lat, atol=1e-2)
+
+    # Cascading physical delete must zero canonical AND alias slices in <2ms with 0% stale bleed
+    existed, erase_ms = r_ht.delete_key("Zorvax", "country")
+    assert existed is True and erase_ms < 2.0
+    assert float(r_ht.table.abs().sum().item()) == 0.0
+    assert len(r_ht.slot_keys) == 0
+    assert len(r_ht.key_slots) == 0
+
+
+def test_post_delete_no_cross_entity_bleed_and_private_multihop_rbac():
+    import torch.nn.functional as F
+    from engram_vault.core.router import VaultRouter
+
+    # 1. Post-delete cross-entity bleed guard
+    ht = MultiHeadHashTable("exec_mergers", hidden_size=16, num_heads=4, num_buckets=128)
+    sig_country = F.normalize(torch.ones(16, dtype=torch.float32), dim=0)
+    v = torch.ones(16, dtype=torch.float32)
+    for ent, val in (("Zorvax", "France"), ("HeliosTarget", "Japan")):
+        idxs, _ = ht.prepare_leaf(f"{ent}::country", torch.device("cpu"), init_vec=v)
+        ht.commit(idxs, v, FactEntry(ent, "country", val, 1.0, 0, 1.0), semantic_sig_tensor=sig_country)
+
+    ht.delete_key("Zorvax", "country")
+    router = VaultRouter()
+    # Querying deleted "Zorvax" or unrelated "Germany" MUST NEVER falsely route to HeliosTarget!
+    assert router.route("Zorvax's country's capital is", {"exec_mergers": ht}, semantic_fn=lambda _p: sig_country) is None
+    assert router.route("The country of Zorvax is", {"exec_mergers": ht}, semantic_fn=lambda _p: sig_country) is None
+    assert router.route("What is the capital of Germany?", {"exec_mergers": ht}, semantic_fn=lambda _p: sig_country) is None
+    # Implicit open-world query with NO unknown proper noun DOES route cleanly with target_shift
+    r_imp = router.route("What is the country's capital?", {"exec_mergers": ht}, semantic_fn=lambda _p: sig_country)
+    assert r_imp is not None and r_imp.key == "HeliosTarget::country"
+    assert r_imp.inject_mode == "target_shift" and r_imp.inject_span == "country"
+
+    # 2. Private-to-Private 2-hop vault graph resolution + strict RBAC isolation + cycle guard
+    pub = MultiHeadHashTable("public_ops", hidden_size=16, num_heads=4, num_buckets=128)
+    sec = MultiHeadHashTable("exec_mergers", hidden_size=16, num_heads=4, num_buckets=128)
+    i1, _ = pub.prepare_leaf("ProjectValkyrie::lead", torch.device("cpu"), init_vec=v)
+    pub.commit(i1, v, FactEntry("ProjectValkyrie", "lead", "ElenaRostova", 1.0, 0, 1.0))
+    i2, _ = sec.prepare_leaf("ElenaRostova::office", torch.device("cpu"), init_vec=v)
+    sec.commit(i2, v, FactEntry("ElenaRostova", "office", "Zurich", 2.0, 0, 1.0))
+
+    # Executive sees both vaults -> resolves 2-hop chain to Zurich
+    r_exec = router.route(
+        "Which city does the lead of ProjectValkyrie work in?",
+        {"public_ops": pub, "exec_mergers": sec},
+    )
+    assert r_exec is not None
+    assert r_exec.key == "ElenaRostova::office"
+    assert r_exec.method == "private_multihop:2hop"
+    assert r_exec.inject_mode == "target_shift"
+    assert r_exec.inject_span == "lead"
+    assert r_exec.hop_chain == ["ProjectValkyrie::lead", "ElenaRostova::office"]
+
+    # 1-hop query still routes to ProjectValkyrie::lead (residual mode)
+    r_1hop = router.route(
+        "Who is the lead of ProjectValkyrie?",
+        {"public_ops": pub, "exec_mergers": sec},
+    )
+    assert r_1hop is not None and r_1hop.key == "ProjectValkyrie::lead" and r_1hop.inject_mode == "residual"
+
+    # Employee sees ONLY public_ops -> CANNOT traverse into exec_mergers (0% RBAC leak!)
+    r_emp = router.route(
+        "Which city does the lead of ProjectValkyrie work in?",
+        {"public_ops": pub},
+    )
+    assert r_emp is not None and r_emp.key == "ProjectValkyrie::lead" and r_emp.hop_chain is None
+
+    # Cycle safety: NodeA::peer = NodeB, NodeB::peer = NodeA
+    cyc = MultiHeadHashTable("cyc", hidden_size=16, num_heads=4, num_buckets=128)
+    ia, _ = cyc.prepare_leaf("NodeA::peer", torch.device("cpu"), init_vec=v)
+    cyc.commit(ia, v, FactEntry("NodeA", "peer", "NodeB", 1.0, 0, 1.0))
+    ib, _ = cyc.prepare_leaf("NodeB::peer", torch.device("cpu"), init_vec=v)
+    cyc.commit(ib, v, FactEntry("NodeB", "peer", "NodeA", 2.0, 0, 1.0))
+    r_cyc = router.route("Who is the peer of NodeA?", {"cyc": cyc})
+    assert r_cyc is not None and r_cyc.key == "NodeA::peer"
+
+
+def test_dynamic_target_shift_hook():
+    layers = nn.ModuleList([nn.Identity(), nn.Identity(), nn.Identity()])
+    ctrl = HookContextController(layers=layers, hook_layer=1, tau=1.0)
+    x = torch.ones((1, 4, 16), dtype=torch.float32)  # ||h_p||_2 = 4.0
+    target = torch.full((16,), 2.0, dtype=torch.float32)  # ||target - h_p||_2 = 4.0 <= 1.5 * 4.0
+    with ctrl.inject(token_pos=2, vector=target, is_target=True):
+        out = layers[1](x)
+    ctrl.close()
+    assert torch.allclose(out[0, 2], target, atol=1e-5)
+    assert torch.allclose(out[0, 1], x[0, 1])

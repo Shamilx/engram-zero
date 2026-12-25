@@ -310,3 +310,47 @@ def test_vllm_concurrent_batch_rbac_live_instant_write_and_hot_mount(tmp_path: P
         assert arena_resp.status_code == 501
 
     engine.close()
+
+
+def test_vllm_prompt_plan_reordering_padding_and_target_shift():
+    """Verify RaggedHookContextController aligns injections via embed_tokens even when
+    vLLM V1 reorders requests, adds padding tokens, or uses dynamic target shift."""
+    torch.manual_seed(7)
+    model = _VLLMRaggedToyModel(hidden_size=16, num_layers=6)
+    ctrl = RaggedHookContextController(layers=model.model.layers, hook_layer=2, tau=1.0, model=model)
+
+    from engram_vault.adapters.vllm_adapter import _PromptInjectionPlan
+
+    p_a = [10, 11, 12, 13]
+    p_b = [20, 21, 22]
+    pad = [250, 250]
+    # Simulate vLLM V1 REORDERING [p_b, pad, p_a] in a single ragged prefill tensor!
+    flat_reordered = torch.tensor(p_b + pad + p_a, dtype=torch.long)
+    base_eff = model.forward_ragged(flat_reordered, is_decode=False).clone()
+
+    target_b = torch.full((16,), 1.5, dtype=torch.float32)
+    delta_a = torch.full((16,), 0.5, dtype=torch.float32)
+    plans = [
+        _PromptInjectionPlan(prompt_ids=p_a, local_injections=[(2, delta_a, False)], remaining_fires=1),
+        _PromptInjectionPlan(prompt_ids=p_b, local_injections=[(1, target_b, True)], remaining_fires=1),
+    ]
+    with ctrl.inject_ragged(prompt_plans=plans):
+        model.forward_ragged(flat_reordered, is_decode=False)
+        # Decode step must NOT re-inject
+        dec_base_in = torch.tensor([10, 20], dtype=torch.long)
+        model.forward_ragged(dec_base_in, is_decode=True)
+
+    ctrl.close()
+    post = model.last_post_hook_effective
+    assert post is not None
+    # p_b is at [0..2], local pos 1 -> flat idx 1 (target_shift -> moved toward target_b)
+    assert not torch.allclose(post[1], base_eff[1])
+    assert torch.allclose(post[0], base_eff[0])
+    # pad [3..4] untouched
+    assert torch.allclose(post[3:5], base_eff[3:5])
+    # p_a is at [5..8], local pos 2 -> flat idx 7 (residual delta)
+    assert not torch.allclose(post[7], base_eff[7])
+    assert torch.allclose(post[5], base_eff[5])
+    # Decode step completely untouched
+    dec_clean = model.forward_ragged(torch.tensor([10, 20], dtype=torch.long), is_decode=True)
+    assert torch.allclose(model.decode_post_hook_effective, dec_clean)

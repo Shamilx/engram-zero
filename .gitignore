@@ -34,6 +34,8 @@ Thumbs.db
 # Excluded from public repo
 frontend/design.md
 .agents/
+.hallmark/
+benchmarks/engram_*.png
 engram_stage2_bundle.zip
 FOUNDER_GUIDE_AND_CONTEXT.md
 LAUNCH_AND_YC_PLAYBOOK.md

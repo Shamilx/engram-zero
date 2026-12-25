@@ -1,134 +1,171 @@
 "use client";
 
 import { useState } from "react";
-import { motion } from "framer-motion";
 import { Check, Copy } from "lucide-react";
-import { PrintCode } from "@/components/PrintCode";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 
-type TabKey = "python" | "cli" | "api";
+type SnippetId = "kv" | "vllm" | "server";
 
-const CODE_TABS: Record<
-  TabKey,
-  { label: string; filename: string; lang: "python" | "bash"; code: string }
-> = {
-  python: {
-    label: "Python SDK",
-    filename: "quickstart.py",
-    lang: "python",
+const SNIPPETS: {
+  id: SnippetId;
+  label: string;
+  filename: string;
+  code: string;
+}[] = [
+  {
+    id: "kv",
+    label: "KV-Vault",
+    filename: "kv_vault_enterprise.py",
     code: `from engram_vault import EngramEngine
 
-# Attach to any local open-weights model (Qwen, Llama, Mistral, Gemma, Phi)
-engine = EngramEngine.from_pretrained("/path/to/local-model", offline=True)
-engine.write("exec_vault", "EntityA", "jurisdiction", "Switzerland", mode="balanced")
+engine = EngramEngine.from_pretrained(
+    "Qwen/Qwen2.5-3B-Instruct",
+    memory_mode="kv",
+    kv_quantization="int8",
+)
+engine.manager.register_role("executive", ["exec_finance"])
+engine.manager.register_role("employee", [])
 
-# Ask as a specific role (no extra prompt tokens)
-res = engine.query("What currency is used in EntityA's jurisdiction?", role="executive")
+# Single-forward-pass write (~84 ms, 0 weight edits)
+engine.write(
+    "exec_finance",
+    entity="Acme Corp",
+    relation="contract",
+    value="$4.85M (#INV-88421, signed by Elena Rostova)",
+    role="admin",
+    aliases=["Acme", "INV-88421"],
+)
 
-# Delete permanently + log verifiable audit receipt (0.086 ms)
-engine.delete("exec_vault", "EntityA", "jurisdiction", role="admin")`,
+# Authorized role gets exact match; unauthorized role never mounts the vault
+res = engine.query("What is Acme Corp contract #INV-88421 worth?", role="executive")
+print(res["answer"])  # "$4.85M..."
+
+# Physical GDPR erasure in CPU RAM (~0.26 ms) + audit verification
+engine.delete("exec_finance", entity="Acme Corp", relation="contract", role="admin")
+assert engine.verify_audit()["valid"] is True`,
   },
-  cli: {
-    label: "Local server",
-    filename: "terminal",
-    lang: "bash",
-    code: `pip install "engram-zero[serve]"
-engram keygen --role executive --label "internal-copilot"
+  {
+    id: "vllm",
+    label: "vLLM",
+    filename: "vllm_rbac_batch.py",
+    code: `from engram_vault import EngramVLLMEngine
 
-engram serve \\
-  --model /path/to/local-model \\
-  --quantization 4bit \\
-  --offline \\
-  --port 8000`,
+veng = EngramVLLMEngine.from_pretrained("Qwen/Qwen2.5-3B-Instruct", vault_dir="./vaults")
+veng.hot_mount("./vaults/exec_mergers.engram", vault_id="exec_mergers")
+
+# Partitioned RBAC batching: 0% cross-role leak even on identical prompts
+results = veng.query_batch([
+    {"prompt": "Where is Acme's European office?", "role": "executive"},
+    {"prompt": "Where is Acme's European office?", "role": "employee"},
+])
+print([r["answer"] for r in results])`,
   },
-  api: {
-    label: "OpenAI API",
-    filename: "request.sh",
-    lang: "bash",
-    code: `curl -X POST http://localhost:8000/v1/chat/completions \\
+  {
+    id: "server",
+    label: "OpenAI Server",
+    filename: "terminal.sh",
+    code: `# Launch OpenAI-compatible SSE server with vLLM backend
+pip install "engram-zero[serve,vllm]"
+engram serve --model Qwen/Qwen2.5-3B-Instruct --backend vllm --port 8000
+
+# Send role-scoped requests via standard chat/completions
+curl http://localhost:8000/v1/chat/completions \\
+  -H "Authorization: Bearer <vault_scoped_token>" \\
   -H "Content-Type: application/json" \\
-  -H "X-API-Key: evk_your_role_key" \\
-  -d '{
-    "messages": [
-      {"role": "user", "content": "Your direct or multi-hop query"}
-    ],
-    "max_tokens": 32
-  }'`,
+  -d '{"model":"engram-zero","stream":true,"messages":[{"role":"user","content":"What is Acme Corp contract #INV-88421 worth?"}]}'`,
   },
-};
+];
 
 export function CodeSwitcher() {
-  const [active, setActive] = useState<TabKey>("python");
+  const [active, setActive] = useState<SnippetId>("kv");
   const [copied, setCopied] = useState(false);
+  const prefersReduced = useReducedMotion();
 
-  const current = CODE_TABS[active];
+  const current = SNIPPETS.find((s) => s.id === active) ?? SNIPPETS[0];
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(current.code);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      setTimeout(() => setCopied(false), 1800);
     } catch {
       setCopied(false);
     }
   };
 
   return (
-    <div className="overflow-hidden rounded-[24px] border border-ink/10 bg-paper shadow-[0_18px_50px_-20px_rgba(12,13,16,0.1)]">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule bg-paper-2/80 px-4 py-3 sm:px-5">
-        <div
-          role="tablist"
-          aria-label="Integration examples"
-          className="inline-flex flex-wrap items-center gap-1 rounded-full bg-paper p-1 shadow-[inset_0_0_0_1px_rgba(12,13,16,0.06)]"
-        >
-          {(Object.keys(CODE_TABS) as TabKey[]).map((key) => {
-            const isSelected = active === key;
+    <div className="surface-obsidian overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-graphite-rule px-4 py-3 sm:px-5">
+        <div role="tablist" aria-label="Runtime integrations" className="flex flex-wrap items-center gap-1.5">
+          {SNIPPETS.map((item) => {
+            const isSelected = item.id === active;
             return (
               <button
-                key={key}
+                key={item.id}
                 type="button"
                 role="tab"
                 aria-selected={isSelected}
                 onClick={() => {
-                  setActive(key);
+                  setActive(item.id);
                   setCopied(false);
                 }}
-                className={`relative h-8 whitespace-nowrap rounded-full px-3.5 text-xs font-medium transition-colors duration-150 ${
-                  isSelected ? "text-paper" : "text-ink-2 hover:text-ink"
+                className={`relative min-h-[32px] rounded-full px-3.5 text-[13px] font-medium transition-colors duration-150 ${
+                  isSelected ? "text-ink" : "text-graphite-muted hover:text-graphite-ink"
                 }`}
               >
-                {isSelected && (
+                {isSelected ? (
                   <motion.span
-                    layoutId="code-switcher-pill"
-                    transition={{ type: "spring", stiffness: 450, damping: 34 }}
-                    className="absolute inset-0 rounded-full bg-ink"
+                    layoutId="code-tab-pill"
+                    transition={
+                      prefersReduced
+                        ? { duration: 0 }
+                        : { type: "spring", stiffness: 450, damping: 35 }
+                    }
+                    className="absolute inset-0 rounded-full bg-paper"
                   />
-                )}
-                <span className="relative z-10">{CODE_TABS[key].label}</span>
+                ) : null}
+                <span className="relative z-10">{item.label}</span>
               </button>
             );
           })}
         </div>
 
         <div className="flex items-center gap-3">
-          <code className="hidden font-mono text-xs text-muted sm:inline">
+          <span className="hidden font-mono text-[12px] text-graphite-muted sm:inline">
             {current.filename}
-          </code>
+          </span>
           <button
             type="button"
             onClick={handleCopy}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition-colors duration-150 ${
-              copied
-                ? "bg-signal text-signal-ink"
-                : "bg-ink text-paper hover:bg-ink/85"
-            }`}
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-graphite-rule px-3 text-[12px] font-medium text-graphite-ink transition-colors duration-150 hover:bg-graphite-2 active:scale-[0.98]"
           >
-            {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-            <span>{copied ? "Copied" : "Copy"}</span>
+            {copied ? (
+              <>
+                <Check className="h-3.5 w-3.5" />
+                Copied
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" />
+                Copy
+              </>
+            )}
           </button>
         </div>
       </div>
 
-      <PrintCode code={current.code} lang={current.lang} />
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.pre
+          key={current.id}
+          initial={prefersReduced ? false : { opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -6 }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+          className="code-scroll p-5 font-mono text-[13px] leading-[1.7] text-graphite-ink sm:p-6"
+        >
+          <code>{current.code}</code>
+        </motion.pre>
+      </AnimatePresence>
     </div>
   );
 }

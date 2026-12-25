@@ -15,6 +15,7 @@ from typing import Dict, Optional
 
 from engram_vault.adapters.model_inspector import ModelSpec
 from engram_vault.core.hash_table import MultiHeadHashTable
+from engram_vault.core.kv_store import KVBlockStore, KVQuantMode
 
 
 class ModelFingerprintMismatchError(ValueError):
@@ -74,6 +75,7 @@ class Vault:
         num_heads: int = 4,
         num_buckets: int = 4096,
         auto_resize: bool = False,
+        kv_quantization: KVQuantMode = "int8",
     ) -> None:
         self.vault_id = vault_id
         self.model_spec = model_spec
@@ -84,6 +86,7 @@ class Vault:
             num_buckets=num_buckets,
             auto_resize=auto_resize,
         )
+        self.kv_store = KVBlockStore(vault_id=vault_id, quantization=kv_quantization)
 
     @property
     def fingerprint(self) -> str:
@@ -96,6 +99,7 @@ class Vault:
         tmp_path = target.with_suffix(f"{target.suffix}.tmp.{os.getpid()}.{threading.get_ident()}")
 
         weights_bytes = self.hash_table.serialize_sparse_weights()
+        kv_bytes = self.kv_store.serialize_kv_bytes()
         header = {
             "format_version": MultiHeadHashTable.FORMAT_VERSION,
             "vault_id": self.vault_id,
@@ -108,17 +112,28 @@ class Vault:
             "model_fingerprint": self.model_spec.fingerprint,
             "num_heads": self.hash_table.num_heads,
             "num_buckets": self.hash_table.num_buckets,
+            "kv_blocks_count": len(self.kv_store.blocks),
+            "kv_quantization": self.kv_store.quantization,
         }
         ledger_raw = json.dumps(
             self.hash_table.export_entries_dict(), indent=2, ensure_ascii=False
         ).encode("utf-8")
         ledger_bytes = _encrypt_ledger(ledger_raw, encryption_key) if encryption_key else ledger_raw
+        kv_manifest_bytes: Optional[bytes] = None
+        if kv_bytes is not None:
+            man_raw = json.dumps(
+                self.kv_store.export_kv_manifest(), indent=2, ensure_ascii=False
+            ).encode("utf-8")
+            kv_manifest_bytes = _encrypt_ledger(man_raw, encryption_key) if encryption_key else man_raw
 
         try:
             with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("header.json", json.dumps(header, indent=2).encode("utf-8"))
                 zf.writestr("ledger.json", ledger_bytes)
                 zf.writestr("weights.safetensors", weights_bytes)
+                if kv_bytes is not None and kv_manifest_bytes is not None:
+                    zf.writestr("kv_manifest.json", kv_manifest_bytes)
+                    zf.writestr("kv_blocks.safetensors", kv_bytes)
             os.replace(tmp_path, target)
         except Exception:
             tmp_path.unlink(missing_ok=True)
@@ -168,6 +183,7 @@ class Vault:
         expected_fingerprint: Optional[str] = None,
         encryption_key: Optional[str] = None,
         allow_mismatch: bool = False,
+        auto_resize: bool = False,
     ) -> "Vault":
         """Load a `.engram` archive, enforcing the Model Fingerprint Guard unless migrating."""
         in_path = Path(path)
@@ -184,6 +200,11 @@ class Vault:
             else:
                 raise ValueError(f"Invalid .engram archive: {in_path}")
             weights_bytes = zf.read("weights.safetensors")
+            kv_bytes = zf.read("kv_blocks.safetensors") if "kv_blocks.safetensors" in names else None
+            kv_manifest = None
+            if kv_bytes is not None and "kv_manifest.json" in names:
+                man_raw = _decrypt_ledger(zf.read("kv_manifest.json"), encryption_key)
+                kv_manifest = json.loads(man_raw.decode("utf-8"))
 
         stored_fp = header.get("model_fingerprint", "")
         if expected_fingerprint and stored_fp and stored_fp != expected_fingerprint and not allow_mismatch:
@@ -207,7 +228,11 @@ class Vault:
             model_spec=spec,
             num_heads=int(header["num_heads"]),
             num_buckets=int(header["num_buckets"]),
+            auto_resize=auto_resize,
+            kv_quantization=header.get("kv_quantization", "int8"),
         )
-        vault.hash_table.load_weights_bytes(weights_bytes)
         vault.hash_table.import_entries_dict(entries)
+        vault.hash_table.load_weights_bytes(weights_bytes)
+        if kv_bytes is not None and kv_manifest is not None:
+            vault.kv_store.load_kv_bytes(kv_bytes, kv_manifest)
         return vault

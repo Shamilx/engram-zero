@@ -1,7 +1,10 @@
 /**
- * Verified experimental results from Writable Engram v3 (Shamil Shamiyev, Dec 2026).
- * Source: MQuAKE-CF-3k filtered base-known 2-hop subset (N=50 + 20 locality controls),
- * 100% frozen Qwen/Qwen2.5-3B (Layer 12/36), Colab T4 (bfloat16) & RTX 4070 (bfloat16).
+ * Verified experimental results for Engram Zero (Shamil Shamiyev).
+ * Sources:
+ * 1) MQuAKE-CF-3k filtered base-known 2-hop subset (N=50 + 20 locality controls),
+ *    100% frozen Qwen/Qwen2.5-3B (Layer 12/36), Colab T4 (bfloat16) & RTX 4070 (bfloat16).
+ * 2) Instruct & 4-bit T4 suite (N=10): Qwen2.5-3B-Instruct, Qwen2.5-7B-Instruct (4-bit),
+ *    and Llama-3.1-8B-Instruct (4-bit).
  * Zero invented numbers.
  */
 
@@ -21,6 +24,46 @@ export interface MethodBenchmarkRow {
   category: "engram" | "rag" | "lora" | "base";
   highlight?: boolean;
 }
+
+export interface Instruct4BitRow {
+  model: string;
+  precision: string;
+  directPct: string;
+  twoHopPct: string;
+  deleteMs: string;
+  postDeleteBleed: string;
+  speedupVsRag10: string;
+}
+
+export const INSTRUCT_4BIT_BENCHMARKS: Instruct4BitRow[] = [
+  {
+    model: "Qwen2.5-3B-Instruct",
+    precision: "bf16 (T4, N=10)",
+    directPct: "100%",
+    twoHopPct: "90%",
+    deleteMs: "0.133 ms",
+    postDeleteBleed: "0 / 10",
+    speedupVsRag10: "Baseline",
+  },
+  {
+    model: "Qwen2.5-7B-Instruct",
+    precision: "4-bit NF4 (T4, N=10)",
+    directPct: "100%",
+    twoHopPct: "100%",
+    deleteMs: "0.153 ms",
+    postDeleteBleed: "0 / 10",
+    speedupVsRag10: "2.16x vs RAG-10",
+  },
+  {
+    model: "Llama-3.1-8B-Instruct",
+    precision: "4-bit NF4 (T4, N=10)",
+    directPct: "100%",
+    twoHopPct: "100%",
+    deleteMs: "0.157 ms",
+    postDeleteBleed: "0 / 10",
+    speedupVsRag10: "2.09x vs RAG-10",
+  },
+];
 
 export const MQUAKE_BENCHMARKS: MethodBenchmarkRow[] = [
   {
@@ -197,11 +240,11 @@ export const SPEED_ACCURACY_CURVE = [
 ];
 
 export const EXP6_LIFECYCLE_SCORECARD = [
-  { metric: "Overwritten direct recall (B1 -> B2)", value: "3/3 (100%)", note: "In-place bucket update" },
-  { metric: "Overwritten 2-hop composition (A -> C2)", value: "3/3 (100%)", note: "Zero re-training" },
-  { metric: "Stale C1 bleed after overwrite", value: "0/3 (0.0%)", note: "Complete suppression" },
-  { metric: "Same-entity untouched attribute (language)", value: "3/3 (100%)", note: "entity::relation keying" },
-  { metric: "Untouched entities & old-world retention", value: "5/5 (100%)", note: "Zero collateral drift" },
+  { metric: "Overwritten direct recall (B1 to B2)", value: "3 / 3 (100%)", note: "In-place bucket update" },
+  { metric: "Overwritten 2-hop composition (A to C2)", value: "3 / 3 (100%)", note: "No base weight retraining" },
+  { metric: "Stale C1 bleed after overwrite", value: "0 / 3 (0.0%)", note: "Complete suppression" },
+  { metric: "Same-entity untouched attribute (language)", value: "3 / 3 (100%)", note: "entity::relation keying" },
+  { metric: "Untouched entities & old-world retention", value: "5 / 5 (100%)", note: "Zero collateral drift" },
   { metric: "Physical delete latency (zero_key)", value: "0.0861 ms", note: "CPU RAM slice zeroing" },
   { metric: "Hash collision rate (H=4, B=4096)", value: "0.00%", note: "BLAKE2b deterministic" },
 ];
@@ -225,7 +268,7 @@ export const POS0_SINK_DATA = [
     label: 'Neutral template ("The country is France", pos > 0)',
     norm: 39.9,
     rangeText: "38.02 to 41.79",
-    note: "Aligned target extraction used by Engram Vault",
+    note: "Aligned target extraction used by Engram Zero",
     isOutlier: false,
   },
 ];
@@ -235,7 +278,7 @@ export const SAMPLE_ERASURE_CERTIFICATE = {
   event_type: "PHYSICAL_WEIGHT_SLICE_ZEROING",
   vault_id: "exec_mergers",
   key_sha256: "9b74c9897bac770ffc029102a200c5de9a3c4a2b17f6f2e2d8c7a3e8b5f1c042",
-  erasure_latency_ms: 0.0861,
+  erasure_latency_ms: 0.133,
   timestamp_utc: "2026-12-24T07:45:23.000000+00:00",
   operator: "compliance_officer",
   role: "admin",

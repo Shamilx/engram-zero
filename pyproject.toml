@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "engram-zero"
-version = "0.3.2"
-description = "Attachable O(1) RAM-resident conditional memory vaults, RBAC isolation, and CLI for frozen HuggingFace LLMs."
+version = "0.4.0"
+description = "Pluggable CPU RAM memory vaults (exact-match KV-Vault & Layer L//3 Latent) with pre-inference RBAC and sub-millisecond erasure for local LLMs."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
