@@ -39,7 +39,7 @@ def create_app(engine: Optional[EngramEngine] = None, demo_mode: Optional[bool] 
             if owns_engine and getattr(app.state, "engine", None) is not None:
                 app.state.engine.close()
 
-    app = FastAPI(title="Engram Vault Engine", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Engram Zero Engine", version="0.2.0", lifespan=lifespan)
     cors_origins = os.environ.get(
         "ENGRAM_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
     ).split(",")
