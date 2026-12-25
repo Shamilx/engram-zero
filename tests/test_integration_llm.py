@@ -157,6 +157,8 @@ def test_real_frozen_llm_write_rbac_delete_migrate_and_api(tmp_path: Path):
             assert unauth.status_code == 401
             unauth_extract = prod_client.post("/v1/ingest/extract", json={"text": "Zorvax is in France."})
             assert unauth_extract.status_code == 401
+            unauth_audit = prod_client.get("/v1/audit/verify")
+            assert unauth_audit.status_code == 401
             authed = prod_client.get("/api/vaults", headers={"Authorization": f"Bearer {plaintext_key}"})
             assert authed.status_code == 200
             assert authed.json()["role"] == "employee"

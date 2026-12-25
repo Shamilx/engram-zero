@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import zipfile
 from pathlib import Path
 from typing import Dict, Optional
@@ -90,7 +91,7 @@ class Vault:
         """Atomically persist Sparse v2 `.engram` archive (tmp + os.replace)."""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = target.with_suffix(target.suffix + f".tmp.{os.getpid()}")
+        tmp_path = target.with_suffix(f"{target.suffix}.tmp.{os.getpid()}.{threading.get_ident()}")
 
         weights_bytes = self.hash_table.serialize_sparse_weights()
         header = {
@@ -111,12 +112,15 @@ class Vault:
         ).encode("utf-8")
         ledger_bytes = _encrypt_ledger(ledger_raw, encryption_key) if encryption_key else ledger_raw
 
-        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("header.json", json.dumps(header, indent=2).encode("utf-8"))
-            zf.writestr("ledger.json", ledger_bytes)
-            zf.writestr("weights.safetensors", weights_bytes)
-
-        os.replace(tmp_path, target)
+        try:
+            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("header.json", json.dumps(header, indent=2).encode("utf-8"))
+                zf.writestr("ledger.json", ledger_bytes)
+                zf.writestr("weights.safetensors", weights_bytes)
+            os.replace(tmp_path, target)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
         return target
 
     @classmethod

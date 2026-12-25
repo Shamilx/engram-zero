@@ -47,17 +47,14 @@ def migrate_vault(
         num_buckets=old_vault.hash_table.num_buckets,
     )
 
-    count = 0
-    for entry in old_vault.hash_table.entries.values():
-        target_engine.writer.write(
-            hash_table=new_vault.hash_table,
-            entity=entry.entity,
-            relation=entry.relation,
-            value=entry.value,
-            mode=mode,
-            steps=steps,
-        )
-        count += 1
+    items = [(e.entity, e.relation, e.value) for e in old_vault.hash_table.entries.values()]
+    tels = target_engine.writer.write_batch(
+        hash_table=new_vault.hash_table,
+        items=items,
+        mode=mode,
+        steps=steps,
+    )
+    count = len(tels)
 
     saved = new_vault.save(dst_path, encryption_key=dst_encryption_key)
     total_ms = (time.perf_counter() - t0) * 1000.0

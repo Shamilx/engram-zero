@@ -254,3 +254,158 @@ def test_elastic_resize_multi_entity_route_and_pos0_prefill_guard():
     assert float(prefill_out[0, 0, 0].item()) > 1.0
     assert float(prefill_out[0, 2, 0].item()) < 1.0
     assert float(decode_step_out[0, 0, 0].item()) == 1.0
+
+
+def test_collision_safe_delete_api_key_hot_reload_and_corrupt_audit(tmp_path: Path):
+    from engram_vault.security import ApiKeyStore
+
+    # 1. Collision-safe delete: 1 bucket forces 100% collision between A and B
+    ht = MultiHeadHashTable("coll", hidden_size=16, num_heads=4, num_buckets=1)
+    v_a = torch.full((16,), 1.0, dtype=torch.float32)
+    v_b = torch.full((16,), 5.0, dtype=torch.float32)
+    idx_a, _ = ht.prepare_leaf("KeyA::country", torch.device("cpu"), init_vec=v_a)
+    ht.commit(idx_a, v_a, FactEntry("KeyA", "country", "France", 1.0, 0, 1.0))
+    idx_b, _ = ht.prepare_leaf("KeyB::country", torch.device("cpu"), init_vec=v_b)
+    ht.commit(idx_b, v_b, FactEntry("KeyB", "country", "Japan", 2.0, 0, 1.0))
+
+    # Deleting KeyA (already overwritten by KeyB) must NOT corrupt KeyB's live slice
+    ht.delete_key("KeyA", "country")
+    assert torch.allclose(ht.read_vector("KeyB::country", torch.device("cpu"), torch.float32), v_b)
+    # Deleting KeyB (the current owner) MUST physically zero the slice
+    ht.delete_key("KeyB", "country")
+    assert float(ht.table.abs().sum().item()) == 0.0
+
+    # 2. ApiKeyStore live mtime hot-reload + revocation across independent instances
+    key_file = tmp_path / "api_keys.json"
+    server_store = ApiKeyStore(key_file)
+    cli_store = ApiKeyStore(key_file)
+    pt, rec = cli_store.generate_key(role="executive", label="hot-reload")
+    assert server_store.resolve(pt) is not None and server_store.resolve(pt).role == "executive"
+    assert cli_store.revoke_key(rec.key_id) is True
+    assert server_store.resolve(pt) is None
+
+    # 3. Truncated/corrupt JSONL audit line returns valid=False instead of crashing
+    audit_path = tmp_path / "audit.jsonl"
+    ledger = AuditLedger(audit_path)
+    ledger.append("WRITE", "public_ops", "abc123", 1.0, "op", "admin")
+    with audit_path.open("a", encoding="utf-8") as f:
+        f.write('{"seq": 2, "broken_json": \n')
+    res = ledger.verify_chain()
+    assert res["valid"] is False and res["broken_at"] == 2
+    assert len(ledger.read_recent(limit=10)) == 1
+
+
+def test_inverted_router_index_and_uncommitted_prepare_leaf():
+    import time
+    from engram_vault.core.router import VaultRouter
+
+    # 1. prepare_leaf without commit must NOT pollute slot_keys or occupancy
+    ht = MultiHeadHashTable("router_scale", hidden_size=16, num_heads=4, num_buckets=256)
+    ht.prepare_leaf("AbortedEntity::country", torch.device("cpu"), init_vec=torch.ones(16))
+    assert ht.occupancy_rate() == 0.0
+    assert len(ht.slot_keys) == 0
+
+    # 2. Populate 3,000 entities + edge-case punctuation/word-boundary entities
+    vec = torch.ones(16, dtype=torch.float32)
+    for i in range(3000):
+        ent = f"BulkNode{i:04d}"
+        idxs, _ = ht.prepare_leaf(f"{ent}::status", torch.device("cpu"), init_vec=vec)
+        ht.commit(idxs, vec, FactEntry(ent, "status", "ok", float(i), 0, 0.1))
+
+    for ent in ("cat", "ACME-Corp", "Project X-9"):
+        idxs, _ = ht.prepare_leaf(f"{ent}::owner", torch.device("cpu"), init_vec=vec)
+        ht.commit(idxs, vec, FactEntry(ent, "owner", "Alice", 9999.0, 0, 0.1))
+
+    router = VaultRouter()
+    # Warm index once
+    first_hits = router.route_all("Check ACME-Corp and Project X-9 category.", {"v": ht})
+    assert [r.entity for r in first_hits] == ["ACME-Corp", "Project X-9"]  # "cat" must NOT match "category"
+
+    # Cached O(|prompt|) lookup over 3,003 entities must stay sub-5ms
+    t0 = time.perf_counter()
+    hits = router.route_all("Status of BulkNode2999 and ACME-Corp?", {"v": ht})
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert [r.entity for r in hits] == ["BulkNode2999", "ACME-Corp"]
+    assert elapsed_ms < 5.0
+
+    # Index invalidates automatically when an entity is deleted
+    ht.delete_key("ACME-Corp", "owner")
+    hits_after = router.route_all("Status of BulkNode2999 and ACME-Corp?", {"v": ht})
+    assert [r.entity for r in hits_after] == ["BulkNode2999"]
+
+
+def test_open_world_semantic_router_aliases_and_locality_guard():
+    import torch.nn.functional as F
+    from engram_vault.core.router import VaultRouter
+
+    ht = MultiHeadHashTable("corp", hidden_size=16, num_heads=4, num_buckets=128)
+    vec = torch.ones(16, dtype=torch.float32)
+    sig_ceo = F.normalize(torch.tensor([1.0, 0.2, 0.0, 0.0] + [0.0] * 12), dim=0)
+    sig_budget = F.normalize(torch.tensor([0.0, 0.0, 1.0, 0.2] + [0.0] * 12), dim=0)
+
+    i1, _ = ht.prepare_leaf("Acme Corp::ceo", torch.device("cpu"), init_vec=vec)
+    ht.commit(
+        i1,
+        vec,
+        FactEntry(
+            "Acme Corp",
+            "ceo",
+            "Elena Rostova",
+            1.0,
+            0,
+            0.1,
+            aliases=["Acme", "the company"],
+            semantic_sig=sig_ceo.tolist(),
+        ),
+    )
+    i2, _ = ht.prepare_leaf("Project Orion::budget", torch.device("cpu"), init_vec=vec)
+    ht.commit(
+        i2,
+        vec,
+        FactEntry(
+            "Project Orion",
+            "budget",
+            "$4.2M",
+            2.0,
+            0,
+            0.1,
+            semantic_sig=sig_budget.tolist(),
+        ),
+    )
+
+    router = VaultRouter()
+
+    # 1. Alias match: "Acme" resolves to canonical "Acme Corp::ceo" and preserves matched_text="Acme"
+    r_alias = router.route("Who is the chief executive of Acme?", {"corp": ht})
+    assert r_alias is not None
+    assert r_alias.key == "Acme Corp::ceo"
+    assert r_alias.matched_text == "Acme"
+    assert r_alias.method.startswith("alias:")
+
+    # 2. Dynamic add_alias() refreshes router index immediately
+    assert ht.add_alias("Acme Corp", "şirkət") is True
+    r_az = router.route("Bizim şirkət kim tərəfindən idarə olunur?", {"corp": ht})
+    assert r_az is not None and r_az.key == "Acme Corp::ceo" and r_az.matched_text == "şirkət"
+
+    # 3. Open-world semantic + multilingual relation synonym fallback (zero entity mention)
+    r_sem = router.route(
+        "Şirkətin rəhbəri kimdir?",
+        {"corp": ht},
+        semantic_fn=lambda _p: sig_ceo,
+    )
+    assert r_sem is not None
+    assert r_sem.key == "Acme Corp::ceo"
+    assert r_sem.method == "open_world_semantic"
+    assert r_sem.matched_text is None
+
+    # 4. Anisotropy / locality guard: unrelated prompt with 0.70 baseline cosine must NOT inject
+    anisotropic_unrelated = F.normalize(
+        0.70 * sig_ceo + 0.71 * F.normalize(torch.tensor([0.0] * 12 + [1.0, 0.0, 0.0, 0.0]), dim=0),
+        dim=0,
+    )
+    r_loc = router.route(
+        "What is 2 + 2?",
+        {"corp": ht},
+        semantic_fn=lambda _p: anisotropic_unrelated,
+    )
+    assert r_loc is None

@@ -214,6 +214,13 @@ def main() -> None:
     p_keygen.add_argument("--label", default="default")
     p_keygen.add_argument("--vault-dir", default=os.environ.get("ENGRAM_VAULT_DIR", "./vault_data"))
 
+    p_keys = sub.add_parser("keys", help="List active API keys (metadata only; hashes never exposed)")
+    p_keys.add_argument("--vault-dir", default=os.environ.get("ENGRAM_VAULT_DIR", "./vault_data"))
+
+    p_revoke = sub.add_parser("revoke", help="Revoke an active API key by key_id (hot-reloads running server)")
+    p_revoke.add_argument("key_id", help="12-character key_id returned by `engram keygen` or `engram keys`")
+    p_revoke.add_argument("--vault-dir", default=os.environ.get("ENGRAM_VAULT_DIR", "./vault_data"))
+
     args = parser.parse_args()
     if args.command == "serve":
         import sys
@@ -285,6 +292,13 @@ def main() -> None:
             "label": rec.label,
             "note": "Store this key securely; only its SHA-256 hash is persisted on disk.",
         }, indent=2))
+    elif args.command == "keys":
+        store = ApiKeyStore(Path(args.vault_dir) / "api_keys.json")
+        print(json.dumps(store.list_keys(), indent=2))
+    elif args.command == "revoke":
+        store = ApiKeyStore(Path(args.vault_dir) / "api_keys.json")
+        revoked = store.revoke_key(args.key_id)
+        print(json.dumps({"key_id": args.key_id, "revoked": revoked}, indent=2))
 
 
 if __name__ == "__main__":

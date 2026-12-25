@@ -211,7 +211,14 @@ def query_vault(
 
 @router.get("/api/audit")
 @router.get("/v1/audit")
-def get_audit(request: Request, limit: int = 50):
+def get_audit(
+    request: Request,
+    limit: int = 50,
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    x_engram_role: Optional[str] = Header(default=None, alias="X-Engram-Role"),
+):
+    _resolve_role(request, authorization, x_api_key, x_engram_role, "admin")
     eng = _engine(request)
     return {
         "chain": eng.verify_audit(),
@@ -220,13 +227,26 @@ def get_audit(request: Request, limit: int = 50):
 
 
 @router.get("/v1/audit/verify")
-def verify_audit_chain(request: Request):
+def verify_audit_chain(
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    x_engram_role: Optional[str] = Header(default=None, alias="X-Engram-Role"),
+):
+    _resolve_role(request, authorization, x_api_key, x_engram_role, "admin")
     eng = _engine(request)
     return eng.verify_audit()
 
 
 @router.get("/v1/audit/certificate/{audit_hash}")
-def download_erasure_certificate(audit_hash: str, request: Request):
+def download_erasure_certificate(
+    audit_hash: str,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    x_engram_role: Optional[str] = Header(default=None, alias="X-Engram-Role"),
+):
+    _resolve_role(request, authorization, x_api_key, x_engram_role, "admin")
     eng = _engine(request)
     cert = eng.vaults.audit.generate_erasure_certificate(
         audit_hash=audit_hash, model_fingerprint=eng.spec.fingerprint

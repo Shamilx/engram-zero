@@ -265,6 +265,7 @@ class EngramEngine:
         steps: Optional[int] = None,
         lr: Optional[float] = None,
         templates: Optional[List[str]] = None,
+        aliases: Optional[List[str]] = None,
     ) -> WriteTelemetry:
         vault = self.vaults.get_or_create_for_write(vault_id=vault_id, role=role)
         with self._model_lock:
@@ -277,6 +278,7 @@ class EngramEngine:
                 steps=steps,
                 lr=lr,
                 templates=templates,
+                aliases=aliases,
             )
             self.vaults.save_vault(vault.vault_id)
 
@@ -290,6 +292,21 @@ class EngramEngine:
             detail=f"mode={tel.mode}, steps={tel.steps}, loss={tel.final_loss}",
         )
         return tel
+
+    def add_alias(
+        self,
+        vault_id: str,
+        entity: str,
+        alias: str,
+        role: str = "admin",
+    ) -> bool:
+        """Attach a synonym/alias to an entity in `vault_id` for open-world routing."""
+        vault = self.vaults.get_or_create_for_write(vault_id=vault_id, role=role)
+        with self._model_lock:
+            added = vault.hash_table.add_alias(entity, alias)
+            if added:
+                self.vaults.save_vault(vault.vault_id)
+        return added
 
     def write_batch(
         self,
@@ -336,9 +353,10 @@ class EngramEngine:
         operator: str = "sdk",
     ) -> Dict:
         vault = self.vaults.get_for_delete(vault_id=vault_id, role=role)
-        existed, erase_ms = vault.hash_table.delete_key(entity, relation)
-        self.vaults.save_vault(vault.vault_id)
-        remaining = len(vault.hash_table.entries)
+        with self._model_lock:
+            existed, erase_ms = vault.hash_table.delete_key(entity, relation)
+            self.vaults.save_vault(vault.vault_id)
+            remaining = len(vault.hash_table.entries)
 
         key = MultiHeadHashTable.make_key(entity, relation)
         audit_rec = self.vaults.audit.append(
@@ -368,6 +386,7 @@ class EngramEngine:
         vault_ids: Optional[List[str]] = None,
         max_new_tokens: int = 24,
         temperature: float = 0.0,
+        semantic_threshold: float = 0.78,
     ) -> Dict:
         scoped_ids, tables = self.vaults.authorized_tables(role=role, requested_vault_ids=vault_ids)
         ids = self.tokenizer(prompt, return_tensors="pt").input_ids.to(self.device)
@@ -386,6 +405,8 @@ class EngramEngine:
                 prompt=prompt,
                 authorized_tables=tables,
                 delta_fn=self.writer.extract_query_delta,
+                semantic_fn=self.writer.extract_prompt_semantic_sig,
+                semantic_threshold=semantic_threshold,
             )
             t0 = time.perf_counter()
             if routes:
@@ -393,7 +414,14 @@ class EngramEngine:
                 for r in routes:
                     ht = tables[r.vault_id]
                     inj_vec = ht.read_vector(r.key, self.device, self.dtype)
-                    for pos in find_all_entity_final_token_pos(self.tokenizer, prompt, ids[0], r.entity):
+                    if r.matched_text:
+                        positions = find_all_entity_final_token_pos(
+                            self.tokenizer, prompt, ids[0], r.matched_text
+                        )
+                    else:
+                        # Open-world implicit match: inject at final non-sink token (p > 0)
+                        positions = [max(1, prompt_tokens - 1)] if prompt_tokens > 1 else [0]
+                    for pos in positions:
                         injections.append((pos, inj_vec))
                 with self.hook_ctrl.inject_many(injections, only_prefill=True):
                     gen_ids = self.model.generate(ids, **gen_kwargs)

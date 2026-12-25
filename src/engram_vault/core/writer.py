@@ -123,6 +123,27 @@ class EngramWriter:
         return cap[-1] - cap[pos]
 
     @torch.no_grad()
+    def extract_prompt_semantic_sig(self, prompt: str) -> torch.Tensor:
+        """Backbone-native Layer L//3 mean-pooled semantic signature (skips pos-0 sink)."""
+        ids = self.tokenizer(prompt, return_tensors="pt").input_ids.to(self._input_device())
+        seq_len = int(ids.shape[1])
+        captured: Dict[str, torch.Tensor] = {}
+
+        def _cap_all(_m, _in, out):
+            h = out[0] if isinstance(out, tuple) else out
+            start = 1 if seq_len > 1 else 0
+            captured["mean"] = h[0, start:seq_len, :].detach().float().mean(dim=0).cpu()
+
+        handle = self.hook_ctrl.layers[self.hook_ctrl.hook_layer].register_forward_hook(_cap_all)
+        try:
+            self.model(ids, use_cache=False)
+        finally:
+            handle.remove()
+
+        vec = captured["mean"]
+        return F.normalize(vec, dim=0)
+
+    @torch.no_grad()
     def _capture_template_prefix(
         self, full_ids: torch.Tensor, prompt_len: int, pos: int
     ) -> _CachedTemplatePrefix:
@@ -211,6 +232,7 @@ class EngramWriter:
         steps: Optional[int] = None,
         lr: Optional[float] = None,
         templates: Optional[List[str]] = None,
+        aliases: Optional[List[str]] = None,
         _cached_h_target: Optional[torch.Tensor] = None,
     ) -> WriteTelemetry:
         t0 = time.perf_counter()
@@ -229,8 +251,6 @@ class EngramWriter:
 
         key = hash_table.make_key(entity, relation_clean)
         was_existing = hash_table.has_key(entity, relation_clean)
-        if was_existing:
-            hash_table.delete_key(entity, relation_clean)
 
         rel_phrase = relation_clean.replace("_", " ")
         if templates is None:
@@ -255,21 +275,38 @@ class EngramWriter:
         encoded: List[_CachedTemplatePrefix] = []
         ent_states: List[torch.Tensor] = []
         delta_sigs: List[torch.Tensor] = []
+        sem_sigs: List[torch.Tensor] = []
 
         with torch.no_grad():
             for tmpl in templates:
                 p_ids = self.tokenizer(tmpl, return_tensors="pt").input_ids.to(in_dev)
+                prompt_len = p_ids.shape[1]
                 pos = find_entity_final_token_pos(self.tokenizer, tmpl, p_ids[0], entity)
+                full_ids = torch.cat([p_ids, target_tensor.unsqueeze(0)], dim=1)
+
+                if n_steps > 0:
+                    # Causal self-attention guarantees full_ids[0..prompt_len-1] == p_ids,
+                    # saving 1 redundant full-model forward pass per template.
+                    item = self._capture_template_prefix(full_ids, prompt_len, pos)
+                    encoded.append(item)
+                    if item.h_base is not None:
+                        h_pos = item.h_base[0, pos].float().to(layer_dev)
+                        h_last = item.h_base[0, prompt_len - 1].float().to(layer_dev)
+                        ent_states.append(h_pos)
+                        delta_sigs.append(F.normalize(h_last - h_pos, dim=0))
+                        p_start = 1 if prompt_len > 1 else 0
+                        sem_sigs.append(
+                            F.normalize(item.h_base[0, p_start:prompt_len].float().mean(dim=0).cpu(), dim=0)
+                        )
+                        continue
+                else:
+                    encoded.append(_CachedTemplatePrefix(full_ids=full_ids, prompt_len=prompt_len, pos=pos))
+
                 with self.hook_ctrl.capture([pos, -1]) as cap:
                     self.model(p_ids, use_cache=False)
                 ent_states.append(cap[pos].to(layer_dev))
                 delta_sigs.append(F.normalize(cap[-1] - cap[pos], dim=0))
-
-                full_ids = torch.cat([p_ids, target_tensor.unsqueeze(0)], dim=1)
-                if n_steps > 0:
-                    encoded.append(self._capture_template_prefix(full_ids, p_ids.shape[1], pos))
-                else:
-                    encoded.append(_CachedTemplatePrefix(full_ids=full_ids, prompt_len=p_ids.shape[1], pos=pos))
+                sem_sigs.append(F.normalize(cap[-1].float().cpu(), dim=0))
 
         # Step A: Closed-Form Initialization (0 backprop)
         h_entity_mean = torch.stack(ent_states, dim=0).mean(dim=0)
@@ -313,6 +350,8 @@ class EngramWriter:
 
         write_ms = (time.perf_counter() - t0) * 1000.0
         mean_sig = F.normalize(torch.stack(delta_sigs, dim=0).mean(dim=0), dim=0)
+        mean_sem = F.normalize(torch.stack(sem_sigs, dim=0).mean(dim=0), dim=0)
+        clean_aliases = [a.strip() for a in (aliases or []) if a and a.strip()] or None
         entry = FactEntry(
             entity=entity,
             relation=relation_clean,
@@ -321,6 +360,8 @@ class EngramWriter:
             steps=n_steps,
             write_ms=write_ms,
             delta_sig=mean_sig.cpu().tolist(),
+            aliases=clean_aliases,
+            semantic_sig=mean_sem.cpu().tolist(),
         )
         hash_table.commit(indices, leaf, entry)
 

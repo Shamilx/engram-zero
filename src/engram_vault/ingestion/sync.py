@@ -71,26 +71,28 @@ def sync_vault_state(
 
     existing_entries = dict(vault.hash_table.entries)
 
-    # 1. Add new or update changed facts; skip unchanged
+    # 1. Collect new/changed facts for a single batched write + single disk flush
+    to_write: List[Tuple[str, str, str]] = []
     for key, fact in desired_map.items():
         cur = existing_entries.get(key)
         if cur is not None and cur.value == fact.value:
             report.skipped.append(key)
             continue
-        engine.write(
+        to_write.append((fact.entity, fact.relation, fact.value))
+        if cur is None:
+            report.added.append(key)
+        else:
+            report.updated.append(key)
+
+    if to_write:
+        engine.write_batch(
             vault_id=vault.vault_id,
-            entity=fact.entity,
-            relation=fact.relation,
-            value=fact.value,
+            items=to_write,
             role=role,
             operator=operator,
             mode=mode,
             steps=steps,
         )
-        if cur is None:
-            report.added.append(key)
-        else:
-            report.updated.append(key)
 
     # 2. Optionally prune keys no longer present in desired state (<1ms physical erasure)
     if prune_missing:

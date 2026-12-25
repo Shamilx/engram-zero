@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import time
+from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -116,6 +117,7 @@ class AuditLedger:
             rec = AuditRecord(**payload, entry_hash=entry_hash)
             with self.path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(asdict(rec), ensure_ascii=False) + "\n")
+                f.flush()
             self._last_hash = entry_hash
             return rec
 
@@ -123,10 +125,18 @@ class AuditLedger:
         with self._lock:
             if not self.path.exists():
                 return []
+            tail: deque[str] = deque(maxlen=max(1, limit))
             with self.path.open("r", encoding="utf-8") as f:
-                lines = [ln.strip() for ln in f if ln.strip()]
-            records = [json.loads(ln) for ln in lines[-limit:]]
-            records.reverse()
+                for ln in f:
+                    s = ln.strip()
+                    if s:
+                        tail.append(s)
+            records = []
+            for ln in reversed(tail):
+                try:
+                    records.append(json.loads(ln))
+                except json.JSONDecodeError:
+                    continue
             return records
 
     def verify_chain(self) -> Dict:
@@ -147,8 +157,18 @@ class AuditLedger:
                     line = line.strip()
                     if not line:
                         continue
-                    rec = json.loads(line)
                     count += 1
+                    try:
+                        rec = json.loads(line)
+                    except json.JSONDecodeError:
+                        return {
+                            "valid": False,
+                            "entries": count,
+                            "total_records": count,
+                            "broken_at": count,
+                            "corrupted_index": count,
+                            "head_hash": prev[:16],
+                        }
                     stored_hash = rec.get("entry_hash")
                     payload = {k: v for k, v in rec.items() if k != "entry_hash"}
                     expected = self._compute_hash(prev, payload)

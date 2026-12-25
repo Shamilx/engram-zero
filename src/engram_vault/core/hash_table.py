@@ -24,6 +24,8 @@ class FactEntry:
     steps: int
     write_ms: float
     delta_sig: Optional[List[float]] = None
+    aliases: Optional[List[str]] = None
+    semantic_sig: Optional[List[float]] = None
 
     @property
     def key(self) -> str:
@@ -73,7 +75,10 @@ class MultiHeadHashTable:
         )
         self.entries: Dict[str, FactEntry] = {}
         self.entity_relations: Dict[str, Set[str]] = {}
+        self.entity_aliases: Dict[str, Set[str]] = {}
         self.slot_keys: Dict[Tuple[int, int], Set[str]] = {}
+        self.slot_owner: Dict[Tuple[int, int], str] = {}
+        self.entity_version: int = 0
 
     @staticmethod
     def make_key(entity: str, relation: str) -> str:
@@ -112,10 +117,12 @@ class MultiHeadHashTable:
             device="cpu",
         )
         self.slot_keys.clear()
+        self.slot_owner.clear()
         for key, vec in saved_vectors.items():
             idxs = self.bucket_indices(key, track=True)
             for h, idx in enumerate(idxs):
                 self.table[h, idx] = vec[h * self.head_dim : (h + 1) * self.head_dim]
+                self.slot_owner[(h, idx)] = key
         return self.num_buckets
 
     def prepare_leaf(
@@ -131,7 +138,7 @@ class MultiHeadHashTable:
         ):
             self.resize_buckets(min(self.max_buckets, self.num_buckets * 2))
 
-        indices = self.bucket_indices(key, track=True)
+        indices = self.bucket_indices(key, track=False)
         if init_vec is not None:
             vec = init_vec.detach().clone().to(device=device, dtype=torch.float32)
         else:
@@ -145,10 +152,45 @@ class MultiHeadHashTable:
         vec = vector.detach().cpu().to(torch.float32)
         for h, idx in enumerate(indices):
             self.table[h, idx] = vec[h * self.head_dim : (h + 1) * self.head_dim]
+            self.slot_keys.setdefault((h, idx), set()).add(entry.key)
+            self.slot_owner[(h, idx)] = entry.key
         self.entries[entry.key] = entry
-        self.entity_relations.setdefault(entry.entity.strip(), set()).add(
-            entry.relation.strip().lower()
-        )
+        ent_clean = entry.entity.strip()
+        if ent_clean not in self.entity_relations:
+            self.entity_relations[ent_clean] = set()
+            self.entity_version += 1
+        self.entity_relations[ent_clean].add(entry.relation.strip().lower())
+        if entry.aliases:
+            alias_set = self.entity_aliases.setdefault(ent_clean, set())
+            before = len(alias_set)
+            for al in entry.aliases:
+                al_clean = al.strip()
+                if al_clean and al_clean.lower() != ent_clean.lower():
+                    alias_set.add(al_clean)
+            if len(alias_set) != before:
+                self.entity_version += 1
+
+    def add_alias(self, entity: str, alias: str) -> bool:
+        """Register an alias/synonym for an existing entity so the router matches it."""
+        ent_clean = entity.strip()
+        al_clean = alias.strip()
+        if not ent_clean or not al_clean or ent_clean not in self.entity_relations:
+            return False
+        if al_clean.lower() == ent_clean.lower():
+            return False
+        alias_set = self.entity_aliases.setdefault(ent_clean, set())
+        if al_clean not in alias_set:
+            alias_set.add(al_clean)
+            self.entity_version += 1
+            for rel in self.entity_relations[ent_clean]:
+                e = self.entries.get(self.make_key(ent_clean, rel))
+                if e is not None:
+                    cur = list(e.aliases or [])
+                    if al_clean not in cur:
+                        cur.append(al_clean)
+                        e.aliases = cur
+            return True
+        return False
 
     def read_vector(self, key: str, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
         indices = self.bucket_indices(key, track=False)
@@ -165,7 +207,10 @@ class MultiHeadHashTable:
         existed = key in self.entries
         indices = self.bucket_indices(key, track=False)
         for h, idx in enumerate(indices):
-            self.table[h, idx].zero_()
+            owner = self.slot_owner.get((h, idx))
+            if owner is None or owner == key:
+                self.table[h, idx].zero_()
+                self.slot_owner.pop((h, idx), None)
             if (h, idx) in self.slot_keys:
                 self.slot_keys[(h, idx)].discard(key)
                 if not self.slot_keys[(h, idx)]:
@@ -178,6 +223,8 @@ class MultiHeadHashTable:
             self.entity_relations[ent_clean].discard(rel_clean)
             if not self.entity_relations[ent_clean]:
                 del self.entity_relations[ent_clean]
+                self.entity_aliases.pop(ent_clean, None)
+                self.entity_version += 1
 
         return existed, (time.perf_counter() - t0) * 1000.0
 
@@ -250,11 +297,26 @@ class MultiHeadHashTable:
     def import_entries_dict(self, entries_dict: Dict[str, Dict]) -> None:
         self.entries.clear()
         self.entity_relations.clear()
+        self.entity_aliases.clear()
         self.slot_keys.clear()
-        for key, ed in entries_dict.items():
-            entry = FactEntry(**ed)
+        self.slot_owner.clear()
+        valid_fields = {f for f in FactEntry.__dataclass_fields__}
+        # Replay in updated_at order so latest writer owns any collided slot
+        ordered = sorted(entries_dict.items(), key=lambda kv: kv[1].get("updated_at", 0.0))
+        for key, ed in ordered:
+            filtered = {k: v for k, v in ed.items() if k in valid_fields}
+            entry = FactEntry(**filtered)
             self.entries[key] = entry
-            self.entity_relations.setdefault(entry.entity.strip(), set()).add(
+            ent_clean = entry.entity.strip()
+            self.entity_relations.setdefault(ent_clean, set()).add(
                 entry.relation.strip().lower()
             )
-            self.bucket_indices(key, track=True)
+            if entry.aliases:
+                alias_set = self.entity_aliases.setdefault(ent_clean, set())
+                for al in entry.aliases:
+                    al_clean = str(al).strip()
+                    if al_clean and al_clean.lower() != ent_clean.lower():
+                        alias_set.add(al_clean)
+            for h, idx in enumerate(self.bucket_indices(key, track=True)):
+                self.slot_owner[(h, idx)] = key
+        self.entity_version += 1
